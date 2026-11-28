@@ -87,3 +87,14 @@ agenthub/agents/youtube/db
 android-sdk/ node_modules/@next/swc-linux-arm64-gnu/next-swc.linux-arm64-gnu.node
 node_modules/@next/swc-linux-arm64-musl/next-swc.linux-arm64-musl.node
 node_modules/@next/swc-linux-arm64-gnu/next-swc.linux-arm64-gnu.node
+
+# Desktop packaging & local build artifacts (hygiene guard)
+.venv-desktop/
+dist_windows/
+desktop_suite/.pyi_work/
+desktop_suite/.pyi_spec/
+__pycache__/
+*.pyc
+*.pyo
+*.exe
+*.app/

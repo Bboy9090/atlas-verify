@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "app": "Bobby's Case File",
+  "slug": "bobbys-case-file",
+  "os": "windows",
+  "html_bytes": 39571,
+  "icon_bundled": true,
+  "splash_bundled": true,
+  "health": {
+    "app": "Bobby's Case File",
+    "cases": 1,
+    "local_entities": 0,
+    "ok": true,
+    "sample_entities": 3
+  },
+  "verified_at": "2026-11-28T21:03:31.313244+00:00"
+}

@@ -2,87 +2,204 @@
 <html lang="en">
 <head>
 <meta charset="UTF-8">
-<title>Bobby's Case File</title>
+<title>Bobby's Case File — Entity Correlation &amp; Identity Lookup</title>
 <style>
   :root {
-    --bg: #14120B;
-    --surface: #211E15;
-    --surface2: #302C20;
-    --primary: #FAC103;
-    --accent: #0E9BFA;
-    --text: #F4F7FC;
-    --muted: #9CAEC8;
+    --bg: #080b10;
+    --card: #0f141d;
+    --card2: #151c29;
+    --border: #222b3c;
+    --gold: #FACC15;
+    --cyan: #38BDF8;
+    --ok: #34D399;
+    --warn: #FBBF24;
+    --danger: #F87171;
+    --text: #F1F5F9;
+    --muted: #94A3B8;
+    --mono: ui-monospace, SFMono-Regular, Consolas, 'Courier New', monospace;
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
   body {
-    font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
-    background: radial-gradient(circle at top right, var(--surface2) 0%, var(--bg) 62%);
-    color: var(--text); height: 100vh; display: flex; flex-direction: column; overflow: hidden;
+    font-family: 'Segoe UI', Inter, -apple-system, BlinkMacSystemFont, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
   }
+  .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+
   #splash {
     position: fixed; inset: 0; z-index: 9999;
-    background: radial-gradient(circle at center, rgba(10,14,28,0.45), rgba(5,8,18,0.96)),
+    background: radial-gradient(circle at center, rgba(8,11,16,0.55), rgba(4,6,10,0.97)),
                 url('/assets/splash_1280x720.jpg') center/cover no-repeat;
-    display: flex; align-items: flex-end; justify-content: center; padding-bottom: 56px;
-    transition: opacity 0.55s ease, visibility 0.55s ease;
+    display: flex; align-items: flex-end; justify-content: center; padding-bottom: 52px;
+    transition: opacity 0.4s ease, visibility 0.4s ease;
   }
   #splash.hide { opacity: 0; visibility: hidden; pointer-events: none; }
   .splash-card {
-    background: rgba(8,12,24,0.86); backdrop-filter: blur(18px);
-    border: 1px solid var(--primary); border-radius: 22px; padding: 22px 36px;
-    display: flex; align-items: center; gap: 22px;
-    box-shadow: 0 24px 64px rgba(0,0,0,0.75);
+    background: rgba(15,20,29,0.94); border: 1px solid var(--border); border-radius: 16px;
+    padding: 18px 28px; display: flex; align-items: center; gap: 18px; box-shadow: 0 24px 64px rgba(0,0,0,0.8);
   }
-  .splash-card img { width: 78px; height: 78px; border-radius: 18px; border: 1px solid var(--primary); }
-  .s-bar { width: 320px; height: 6px; background: rgba(255,255,255,0.12); border-radius: 99px; margin-top: 12px; overflow: hidden; }
-  .s-bar > div { height: 100%; width: 0%; background: linear-gradient(90deg, var(--primary), var(--accent)); transition: width 0.2s; }
+  .splash-card img { width: 62px; height: 62px; border-radius: 13px; border: 1px solid rgba(250,204,21,0.5); }
+  .s-bar { width: 280px; height: 4px; background: #1E293B; border-radius: 99px; margin-top: 10px; overflow: hidden; }
+  .s-bar > div { height: 100%; width: 0%; background: linear-gradient(90deg, var(--gold), var(--cyan)); transition: width 0.18s; }
+
+  /* Non-FCRA Explicit Compliance Strip */
+  .compliance-bar {
+    background: rgba(250, 204, 21, 0.08);
+    border-bottom: 1px solid rgba(250, 204, 21, 0.25);
+    padding: 6px 18px;
+    font-size: 11.5px;
+    color: #E2E8F0;
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px;
+    flex-shrink: 0;
+  }
+  .compliance-bar strong { color: var(--gold); }
 
   header {
-    height: 60px; background: rgba(10,14,28,0.88); backdrop-filter: blur(12px);
-    border-bottom: 1px solid rgba(255,255,255,0.1);
+    height: 54px; background: var(--card); border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; padding: 0 18px; flex-shrink: 0;
   }
-  .brand { display: flex; align-items: center; gap: 12px; }
-  .brand img { width: 36px; height: 36px; border-radius: 10px; border: 1px solid var(--primary); }
-  .brand h1 { font-size: 16px; font-weight: 800; }
+  .brand { display: flex; align-items: center; gap: 10px; }
+  .brand img { width: 30px; height: 30px; border-radius: 8px; border: 1px solid rgba(250,204,21,0.45); }
+  .brand h1 { font-size: 15px; font-weight: 800; letter-spacing: -0.01em; }
   .brand small { display: block; font-size: 11px; color: var(--muted); }
-  .tabs { display: flex; gap: 6px; flex-wrap: wrap; }
-  .tab {
-    background: rgba(255,255,255,0.05); color: var(--muted); border: 1px solid rgba(255,255,255,0.12);
-    padding: 7px 13px; border-radius: 10px; font-weight: 700; font-size: 12px; cursor: pointer;
-  }
-  .tab.active { background: var(--primary); color: #060912; border-color: transparent; }
-  .os-pill { background: rgba(255,255,255,0.07); border: 1px solid var(--primary); color: var(--primary); padding: 4px 10px; border-radius: 99px; font-size: 11px; font-weight: 800; }
+  .hdr-actions { display: flex; gap: 8px; align-items: center; }
 
-  main { flex: 1; overflow-y: auto; padding: 20px; }
+  main { flex: 1; overflow-y: auto; padding: 18px 22px 44px; }
   .wrap { max-width: 1240px; margin: 0 auto; }
-  .panel { display: none; }
-  .panel.active { display: block; }
-  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; margin-bottom: 16px; }
-  .card {
-    background: linear-gradient(160deg, var(--surface), var(--surface2));
-    border: 1px solid rgba(255,255,255,0.1); border-radius: 15px; padding: 16px;
+
+  /* Smart Multi-Pivot Search Hero */
+  .hero {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    padding: 18px 20px; margin-bottom: 16px;
   }
-  .card h3 { font-size: 14px; color: var(--primary); margin-bottom: 10px; display: flex; justify-content: space-between; align-items: center; }
-  .metric { font-size: 28px; font-weight: 800; color: var(--text); }
-  .sub { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .mode-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; align-items: center; }
+  .mode-pill {
+    background: #0B1018; color: var(--muted); border: 1px solid var(--border);
+    padding: 5px 11px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .mode-pill.active { background: rgba(56,189,248,0.16); color: var(--cyan); border-color: rgba(56,189,248,0.55); }
+  .search-row { display: flex; gap: 10px; }
+  .search-wrap { position: relative; flex: 1; }
+  .search-wrap input {
+    width: 100%; background: #080b10; border: 1px solid var(--border); color: var(--text);
+    padding: 11px 128px 11px 14px; border-radius: 10px; font-size: 14px;
+  }
+  .search-wrap input:focus { outline: none; border-color: var(--cyan); box-shadow: 0 0 0 3px rgba(56,189,248,0.12); }
+  .detect-tag {
+    position: absolute; right: 10px; top: 50%; transform: translateY(-50%);
+    font-size: 10.5px; font-weight: 800; padding: 3px 8px; border-radius: 6px;
+    background: var(--card2); color: var(--cyan); border: 1px solid var(--border);
+  }
+  .quick-bar { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; align-items: center; font-size: 11.5px; color: var(--muted); }
+  .sample-chip {
+    background: #0B1018; border: 1px solid var(--border); color: #CBD5E1;
+    padding: 3px 9px; border-radius: 99px; font-size: 11.5px; cursor: pointer;
+  }
+  .sample-chip:hover { border-color: var(--gold); color: var(--gold); }
+  .kbd { background: var(--card2); border: 1px solid var(--border); padding: 1px 5px; border-radius: 4px; font-family: var(--mono); font-size: 10.5px; color: #CBD5E1; }
+
   .btn {
-    background: var(--primary); color: #060912; border: none; padding: 8px 14px;
-    border-radius: 10px; font-weight: 800; font-size: 12px; cursor: pointer;
+    background: var(--gold); color: #080b10; border: none; padding: 9px 15px;
+    border-radius: 9px; font-weight: 800; font-size: 12.5px; cursor: pointer;
   }
-  .btn.alt { background: var(--accent); color: #060912; }
-  .btn.ghost { background: rgba(255,255,255,0.08); color: var(--text); border: 1px solid rgba(255,255,255,0.15); }
-  input, select, textarea {
-    background: rgba(5,8,18,0.75); border: 1px solid rgba(255,255,255,0.18);
-    color: var(--text); padding: 9px 12px; border-radius: 10px; font-size: 13px; width: 100%;
+  .btn:hover { filter: brightness(1.06); }
+  .btn.cyan { background: var(--cyan); color: #080b10; }
+  .btn.ghost { background: var(--card2); color: var(--text); border: 1px solid var(--border); }
+  .btn.danger { background: rgba(248,113,113,0.14); color: var(--danger); border: 1px solid rgba(248,113,113,0.4); }
+  .btn.sm { padding: 5px 9px; font-size: 11.5px; border-radius: 7px; }
+
+  /* Badges */
+  .badge { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 99px; font-size: 10.5px; font-weight: 800; letter-spacing: 0.03em; }
+  .badge.ver { background: rgba(52,211,153,0.15); color: var(--ok); border: 1px solid rgba(52,211,153,0.38); }
+  .badge.inf { background: rgba(251,191,36,0.15); color: var(--warn); border: 1px solid rgba(251,191,36,0.38); }
+  .badge.sample { background: rgba(148,163,184,0.14); color: #CBD5E1; border: 1px solid var(--border); }
+  .badge.live { background: rgba(56,189,248,0.16); color: var(--cyan); border: 1px solid rgba(56,189,248,0.4); }
+  .badge.err { background: rgba(248,113,113,0.16); color: var(--danger); border: 1px solid rgba(248,113,113,0.45); }
+
+  /* Candidate Disambiguation Grid */
+  .section-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; margin-bottom: 10px; }
+  .section-head h2 { font-size: 14px; text-transform: uppercase; letter-spacing: 0.07em; color: var(--muted); }
+  .cand-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 12px; margin-bottom: 16px; }
+  .cand-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 13px;
+    padding: 15px; display: flex; flex-direction: column; gap: 10px; transition: border-color 0.15s;
   }
-  table { width: 100%; border-collapse: collapse; font-size: 12px; }
-  th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid rgba(255,255,255,0.07); }
-  th { color: var(--primary); font-size: 11px; text-transform: uppercase; letter-spacing: 0.6px; }
-  .badge { display: inline-block; padding: 2px 8px; border-radius: 99px; font-size: 11px; font-weight: 800; background: rgba(255,255,255,0.1); color: var(--primary); }
-  .badge.ok { background: rgba(16,185,129,0.2); color: #34D399; }
-  .badge.warn { background: rgba(245,158,11,0.2); color: #FBBF24; }
-  pre { background: rgba(0,0,0,0.45); padding: 12px; border-radius: 10px; font-size: 12px; overflow-x: auto; color: #D1E7FF; }
+  .cand-card:hover { border-color: var(--cyan); }
+  .cand-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
+  .cand-name { font-size: 16px; font-weight: 800; color: var(--text); }
+  .conf-box { text-align: right; }
+  .conf-score { font-size: 18px; font-weight: 900; color: var(--ok); }
+  .conf-lbl { font-size: 10px; color: var(--muted); text-transform: uppercase; display: block; }
+  .cand-meta { font-size: 12px; color: var(--muted); line-height: 1.5; }
+
+  /* Tabbed 5-View Dossier */
+  .dossier-shell { background: var(--card); border: 1px solid var(--border); border-radius: 14px; overflow: hidden; }
+  .dossier-head {
+    padding: 16px 20px; border-bottom: 1px solid var(--border); background: var(--card2);
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
+  }
+  .dossier-tabs {
+    display: flex; flex-wrap: wrap; gap: 6px; padding: 10px 18px;
+    border-bottom: 1px solid var(--border); background: #0B1018; align-items: center; justify-content: space-between;
+  }
+  .dtab-group { display: flex; flex-wrap: wrap; gap: 6px; }
+  .dtab {
+    background: transparent; color: var(--muted); border: 1px solid var(--border);
+    padding: 6px 12px; border-radius: 8px; font-size: 12px; font-weight: 700; cursor: pointer;
+  }
+  .dtab.active { background: var(--gold); color: #080b10; border-color: transparent; }
+  .filter-input {
+    background: var(--card); border: 1px solid var(--border); color: var(--text);
+    padding: 6px 10px; border-radius: 8px; font-size: 12px; width: 220px;
+  }
+  .dossier-body { padding: 18px 20px; }
+  .attr-list { display: flex; flex-direction: column; gap: 8px; }
+  .attr-row {
+    background: #0B1018; border: 1px solid var(--border); border-radius: 10px;
+    padding: 10px 13px; display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px;
+  }
+  .attr-main { display: flex; flex-direction: column; gap: 3px; }
+  .attr-val { font-size: 13.5px; font-weight: 700; color: var(--text); }
+  .attr-sub { font-size: 11.5px; color: var(--muted); }
+  .attr-actions { display: flex; gap: 6px; align-items: center; }
+
+  .kpi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-bottom: 14px; }
+  .kpi { background: #0B1018; border: 1px solid var(--border); border-radius: 10px; padding: 12px; }
+  .kpi label { display: block; font-size: 10.5px; text-transform: uppercase; color: var(--muted); font-weight: 700; margin-bottom: 4px; }
+  .kpi .val { font-size: 14px; font-weight: 800; color: var(--text); word-break: break-all; }
+
+  .probe-card {
+    background: rgba(56,189,248,0.06); border: 1px solid rgba(56,189,248,0.3);
+    border-radius: 12px; padding: 13px 16px; margin-bottom: 14px;
+  }
+
+  /* Modal for New Local Case Subject */
+  .modal-bg {
+    position: fixed; inset: 0; z-index: 800; background: rgba(4,6,10,0.78);
+    display: none; align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-bg.show { display: flex; }
+  .modal {
+    background: var(--card); border: 1px solid var(--border); border-radius: 14px;
+    max-width: 520px; width: 100%; padding: 20px; display: flex; flex-direction: column; gap: 10px;
+  }
+  .modal input, .modal textarea {
+    width: 100%; background: #080b10; border: 1px solid var(--border); color: var(--text);
+    padding: 8px 10px; border-radius: 8px; font-size: 13px; font-family: inherit;
+  }
+  .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+  .toast {
+    position: fixed; bottom: 18px; right: 18px; z-index: 950;
+    background: var(--card2); border: 1px solid var(--ok); color: var(--text);
+    padding: 10px 14px; border-radius: 10px; font-size: 12.5px; font-weight: 700;
+    display: none; box-shadow: 0 14px 36px rgba(0,0,0,0.65);
+  }
+  .toast.err { border-color: var(--danger); color: var(--danger); }
 </style>
 </head>
 <body>
@@ -90,121 +207,553 @@
   <div class="splash-card">
     <img src="/assets/icon_256.png" alt="Icon">
     <div>
-      <div style="font-size:24px;font-weight:800;">Bobby's Case File</div>
-      <div style="font-size:12px;color:var(--muted);margin-top:3px;">Case-Based Verification, Dossier & Cryptographic Evidence Workbench</div>
+      <div style="font-size:19px;font-weight:800;">Bobby's Case File</div>
+      <div style="font-size:12px;color:var(--muted);margin-top:2px;">Entity Correlation, OSINT Provenance &amp; Cryptographic Evidence Engine</div>
       <div class="s-bar"><div id="sbar"></div></div>
     </div>
   </div>
 </div>
 
+<div class="compliance-bar">
+  <span><strong>NON-FCRA COMPLIANCE NOTICE:</strong> Personal research &amp; lawful case correlation tool only. Not a Consumer Reporting Agency — prohibited for employment, credit, tenant, or insurance screening. Zero dark patterns; synthetic demos are explicitly labeled <code>SAMPLE BENCHMARK</code>.</span>
+  <span class="num" id="os-badge" style="color:var(--cyan);font-weight:700;">WINDOWS EDITION</span>
+</div>
+
 <header>
   <div class="brand">
     <img src="/assets/icon_256.png" alt="Icon">
-    <div><h1>Bobby's Case File</h1><small>v1.1.0 • Local case records and SHA-256 evidence receipts</small></div>
+    <div>
+      <h1>Bobby's Case File</h1>
+      <small>Multi-Pivot Identity Correlation • Verified vs. Inferred Provenance • SHA-256 Chain of Custody</small>
+    </div>
   </div>
-  <div class="tabs">
-      <button class="tab active" onclick="openTab('cases',this)">Case Dossiers</button>
-      <button class="tab" onclick="openTab('ev',this)">Local Evidence</button>
-      <button class="tab" onclick="openTab('os',this)">OS Exclusive</button></div>
-  <div class="os-pill" id="os-pill">HOST CHECK PENDING</div>
+  <div class="hdr-actions">
+    <button class="btn ghost sm" onclick="toggleAddModal(true)">+ Add Local Subject</button>
+    <button class="btn danger sm" onclick="wipeSession()">Wipe Session</button>
+  </div>
 </header>
 
-<main><div class="wrap">
-      <section id="tab-cases" class="panel active">
-        <div class="card" style="margin-bottom:14px;">
-          <h3>Open New Case File Dossier</h3>
-          <div style="display:grid;grid-template-columns:1fr 2fr auto;gap:10px;">
-            <input id="c-title" placeholder="Case Title">
-            <input id="c-sum" placeholder="Lawful investigation scope & provenance notes">
-            <button id="create-case" class="btn" onclick="addCase()">Create Case</button>
+<main>
+  <div class="wrap">
+    <!-- Smart Multi-Pivot Search Hero -->
+    <section class="hero">
+      <div class="mode-pills" id="mode-pills">
+        <button class="mode-pill active" data-mode="auto" onclick="setMode('auto',this)">Auto-Detect</button>
+        <button class="mode-pill" data-mode="name" onclick="setMode('name',this)">Name</button>
+        <button class="mode-pill" data-mode="phone" onclick="setMode('phone',this)">Phone</button>
+        <button class="mode-pill" data-mode="email" onclick="setMode('email',this)">Email</button>
+        <button class="mode-pill" data-mode="address" onclick="setMode('address',this)">Address</button>
+        <button class="mode-pill" data-mode="username" onclick="setMode('username',this)">Username / Reverse-Image</button>
+      </div>
+      <div class="search-row">
+        <div class="search-wrap">
+          <input id="q-input" placeholder="Search Name, Phone, Email, Address, @Handle, or local File/Image path..." oninput="onQueryInput()" onkeydown="if(event.key==='Enter') runSearch()" />
+          <span class="detect-tag" id="detect-tag">AUTO: NAME</span>
+        </div>
+        <button class="btn" onclick="runSearch()">Correlate</button>
+      </div>
+      <div class="quick-bar">
+        <span>Sample triggers:</span>
+        <button class="sample-chip" onclick="quickQuery('Vance')">Vance (Disambiguate 2)</button>
+        <button class="sample-chip" onclick="quickQuery('(212) 555-0148')">(212) 555-0148</button>
+        <button class="sample-chip" onclick="quickQuery('m.chen@meridian-arch.example')">m.chen@meridian-arch.example</button>
+        <button class="sample-chip" onclick="quickQuery('@evance_dev')">@evance_dev</button>
+        <button class="sample-chip" onclick="quickQuery('418 Mercer St')">418 Mercer St</button>
+        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-5</span> dossier tabs</span>
+      </div>
+      <div class="quick-bar" id="recent-bar" style="display:none;"></div>
+    </section>
+
+    <!-- Live OSINT Probe Result Banner (when running real DNS / Gravatar / NANP / File Hash checks) -->
+    <section id="live-probe-box" class="probe-card" style="display:none;"></section>
+
+    <!-- STEP 1: Match Disambiguation View (ALWAYS shown before dumping a dossier) -->
+    <section id="view-candidates">
+      <div class="section-head">
+        <h2 id="cand-heading">Candidate Entity Disambiguation</h2>
+        <span class="num" id="cand-count" style="font-size:12px;color:var(--muted);">0 candidates</span>
+      </div>
+      <div class="cand-grid" id="cand-grid"></div>
+    </section>
+
+    <!-- STEP 2: 5-Tab Correlated Dossier View -->
+    <section id="view-dossier" class="dossier-shell" style="display:none;">
+      <div class="dossier-head">
+        <div>
+          <div style="display:flex;align-items:center;gap:8px;margin-bottom:4px;">
+            <button class="btn ghost sm" onclick="closeDossier()">← Candidates</button>
+            <span id="d-dataset-badge" class="badge sample">SAMPLE BENCHMARK</span>
+            <span class="num" id="d-id" style="font-size:12px;color:var(--muted);"></span>
           </div>
+          <h2 id="d-name" style="font-size:20px;font-weight:800;"></h2>
+          <div id="d-meta" style="font-size:12px;color:var(--muted);margin-top:2px;"></div>
         </div>
-        <p id="case-status" role="status">Loading cases…</p><p class="sub">Authorized research only. Not for regulated eligibility decisions. External lookup unavailable in this desktop edition.</p><div class="grid" id="c-list"></div>
-      </section>
-      <section id="tab-ev" class="panel">
-        <div class="card">
-          <h3>Attach Local Evidence to Selected Case (SHA-256)</h3>
-          <label for="ev-case">Destination case</label><select id="ev-case"><option value="">Select a case explicitly</option></select><div style="display:flex;gap:10px;"><input id="ev-path" placeholder="Full path to local document, binary, or image"><button id="verify-evidence" class="btn" onclick="verifyEv()">Hash &amp; Attach to Selected Case</button></div>
-          <pre id="ev-out" style="margin-top:12px;">Select a case and file. A hash receipt does not prove identity or digital signature validity.</pre>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+          <button class="btn ghost sm" onclick="exportDossier('json')">Export JSON</button>
+          <button class="btn cyan sm" onclick="exportDossier('csv')">Export CSV</button>
+          <button class="btn danger sm" id="btn-del-ent" style="display:none;" onclick="deleteSelectedLocal()">Delete Subject</button>
         </div>
-      </section>
-      <section id="tab-os" class="panel"><div class="grid" id="os-grid"></div></section></div></main>
+      </div>
+
+      <div class="dossier-tabs">
+        <div class="dtab-group">
+          <button class="dtab active" data-tab="1" onclick="setDossierTab(1)">1. Overview</button>
+          <button class="dtab" data-tab="2" onclick="setDossierTab(2)">2. Contact &amp; Addresses</button>
+          <button class="dtab" data-tab="3" onclick="setDossierTab(3)">3. Associates &amp; Relatives</button>
+          <button class="dtab" data-tab="4" onclick="setDossierTab(4)">4. Public / Court &amp; Evidence</button>
+          <button class="dtab" data-tab="5" onclick="setDossierTab(5)">5. Digital / Social Footprint</button>
+        </div>
+        <input class="filter-input" id="field-filter" placeholder="Filter dossier fields..." oninput="renderDossierTab()" />
+      </div>
+
+      <div class="dossier-body" id="dossier-body"></div>
+    </section>
+  </div>
+</main>
+
+<!-- Modal: Add Local Case Subject -->
+<div class="modal-bg" id="add-modal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3 style="font-size:16px;color:var(--gold);">Add Local Case Subject</h3>
+      <button class="btn ghost sm" onclick="toggleAddModal(false)">✕</button>
+    </div>
+    <p style="font-size:12px;color:var(--muted);">Stored locally on your machine under <code>LOCAL CASE RECORD</code> provenance.</p>
+    <div class="row2">
+      <input id="n-name" placeholder="Full Name *" />
+      <input id="n-city" placeholder="Primary City, State" />
+    </div>
+    <div class="row2">
+      <input id="n-phone" placeholder="Phone Number" />
+      <input id="n-email" placeholder="Email Address" />
+    </div>
+    <div class="row2">
+      <input id="n-addr" placeholder="Residential Address" />
+      <input id="n-handle" placeholder="@username or domain" />
+    </div>
+    <textarea id="n-sum" rows="2" placeholder="Lawful investigation scope &amp; source provenance notes..."></textarea>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn ghost" onclick="toggleAddModal(false)">Cancel</button>
+      <button class="btn" onclick="submitLocalEntity()">Save Local Subject</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
 
 <script>
-document.getElementById('splash').classList.add('hide');
+(function(){
+  let p = 24; const b = document.getElementById('sbar');
+  const iv = setInterval(()=>{ p = Math.min(100, p+26); b.style.width = p+'%'; if(p>=100){ clearInterval(iv); setTimeout(()=>document.getElementById('splash').classList.add('hide'), 220); }}, 95);
+})();
 
-function openTab(id, btn){
-  document.querySelectorAll('.panel').forEach(x=>x.classList.remove('active'));
-  document.getElementById('tab-'+id).classList.add('active');
-  document.querySelectorAll('.tab').forEach(x=>x.classList.remove('active'));
-  if(btn) btn.classList.add('active');
+let searchMode = 'auto';
+let candidates = [];
+let activeEntity = null;
+let activeTab = 1;
+let recentQueries = [];
+
+function esc(s){
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
 }
 
-async function loadOsParity(containerId){
-  const p = await (await fetch('/api/platform')).json();
-  document.getElementById('os-pill').textContent = (p.os_label || 'UNKNOWN').toUpperCase() + ' EDITION';
-  const el = document.getElementById(containerId);
-  if(!el) return;
-  const caps = p.exclusive_capabilities || {};
-  el.innerHTML = ['windows','macos','linux'].map(k=>`
-    <div class="card">
-      <h3>${k.toUpperCase()} <span class="badge ${p.os===k?'ok':''}">${p.os===k?'ACTIVE HOST':'PARITY TARGET'}</span></h3>
-      <div class="sub" style="line-height:1.65;">${(caps[k]||[]).map(c=>'&bull; '+c).join('<br>')}</div>
+function toast(msg, isErr=false){
+  const t = document.getElementById('toast');
+  t.textContent = msg;
+  t.className = 'toast' + (isErr ? ' err' : '');
+  t.style.display = 'block';
+  clearTimeout(window._tId);
+  window._tId = setTimeout(()=>{ t.style.display = 'none'; }, 3200);
+}
+
+function copyText(val, label='Value'){
+  if(!val) return;
+  navigator.clipboard?.writeText(String(val)).then(()=> toast(`Copied ${label}: ${String(val).slice(0,36)}`)).catch(()=>{
+    const ta = document.createElement('textarea');
+    ta.value = String(val); document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
+    toast(`Copied ${label}`);
+  });
+}
+
+function clientDetectMode(q){
+  const s = (q || '').trim();
+  if(!s) return 'name';
+  if(/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(s)) return 'email';
+  const digits = s.replace(/\D/g, '');
+  if((digits.length === 10 || digits.length === 11) && /^[\+\d\s\-\(\)\.]+$/.test(s)) return 'phone';
+  if(s.startsWith('@') || (/^[a-zA-Z0-9_.\-]{3,}$/.test(s) && (s.includes('_') || s.includes('.') || /\d/.test(s)))) return 'username';
+  if(/^\d+\s+[A-Za-z]/.test(s) || /\b\d{5}\b/.test(s)) return 'address';
+  if(/^[A-Za-z]:\\/.test(s) || s.startsWith('/')) return 'image';
+  return 'name';
+}
+
+function onQueryInput(){
+  const q = document.getElementById('q-input').value;
+  const det = searchMode === 'auto' ? clientDetectMode(q) : searchMode;
+  document.getElementById('detect-tag').textContent = (searchMode === 'auto' ? 'AUTO: ' : 'MODE: ') + det.toUpperCase();
+}
+
+function setMode(m, btn){
+  searchMode = m;
+  document.querySelectorAll('.mode-pill').forEach(x => x.classList.remove('active'));
+  if(btn) btn.classList.add('active');
+  onQueryInput();
+}
+
+function quickQuery(val){
+  document.getElementById('q-input').value = val;
+  onQueryInput();
+  runSearch();
+}
+
+function renderRecents(){
+  const bar = document.getElementById('recent-bar');
+  if(!recentQueries.length){ bar.style.display = 'none'; return; }
+  bar.style.display = 'flex';
+  bar.innerHTML = '<span>Recent:</span>' + recentQueries.slice(0, 6).map(r =>
+    `<button class="sample-chip" onclick="quickQuery(${JSON.stringify(r)})">${esc(r)}</button>`
+  ).join('');
+}
+
+async function runSearch(){
+  const query = document.getElementById('q-input').value.trim();
+  if(query){
+    recentQueries = [query, ...recentQueries.filter(x => x !== query)].slice(0, 8);
+    renderRecents();
+  }
+  const r = await fetch('/api/search', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ query, mode: searchMode })
+  });
+  const d = await r.json();
+  candidates = d.candidates || [];
+  activeEntity = null;
+  document.getElementById('view-dossier').style.display = 'none';
+  document.getElementById('view-candidates').style.display = 'block';
+  document.getElementById('cand-heading').textContent = query
+    ? `Match Disambiguation for "${query}" (${(d.detected_mode||'name').toUpperCase()})`
+    : 'Indexed Dossiers & Sample Benchmark Entities';
+  document.getElementById('cand-count').textContent = `${candidates.length} candidate(s)`;
+
+  // Render Live OSINT Probe card when query was submitted
+  const pbox = document.getElementById('live-probe-box');
+  if(d.live_probe && (d.live_probe.checks || []).length){
+    pbox.style.display = 'block';
+    pbox.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:8px;">
+        <span style="font-size:12px;font-weight:800;color:var(--cyan);">LIVE LOCAL OSINT PROBE &bull; ${(d.live_probe.detected_mode||'').toUpperCase()}</span>
+        <span class="num" style="font-size:11px;color:var(--muted);">${esc(d.live_probe.timestamp)}</span>
+      </div>
+      <div class="attr-list">
+        ${d.live_probe.checks.map(c => `
+          <div class="attr-row">
+            <div class="attr-main">
+              <div class="attr-val num">${esc(c.value)}</div>
+              <div class="attr-sub">${esc(c.label)} &bull; ${esc(c.source)}</div>
+            </div>
+            <div class="attr-actions">
+              <span class="badge ${c.provenance==='VERIFIED'?'ver':'inf'}">${esc(c.provenance)}</span>
+              <button class="btn ghost sm" onclick="copyText(${JSON.stringify(c.value)}, ${JSON.stringify(c.label)})">Copy</button>
+            </div>
+          </div>`).join('')}
+      </div>`;
+  } else {
+    pbox.style.display = 'none';
+  }
+
+  const grid = document.getElementById('cand-grid');
+  if(!candidates.length){
+    grid.innerHTML = `<div class="cand-card" style="grid-column:1/-1;text-align:center;padding:28px;">
+      <div style="font-size:15px;font-weight:700;">No local or benchmark entity matched "${esc(query)}"</div>
+      <div style="font-size:12.5px;color:var(--muted);">Check the Live OSINT Probe above, try a sample trigger, or click <b>+ Add Local Subject</b> to open a new local case dossier.</div>
+    </div>`;
+    return;
+  }
+
+  grid.innerHTML = candidates.map((c, idx) => `
+    <div class="cand-card">
+      <div class="cand-top">
+        <div>
+          <div style="margin-bottom:5px;display:flex;gap:6px;align-items:center;">
+            <span class="badge ${c.dataset==='LOCAL CASE RECORD'?'live':'sample'}">${esc(c.dataset)}</span>
+            <span class="num" style="font-size:11px;color:var(--muted);">${esc(c.entity_id)}</span>
+          </div>
+          <div class="cand-name">${esc(c.full_name)}</div>
+        </div>
+        <div class="conf-box">
+          <span class="conf-score num">${c.confidence}%</span>
+          <span class="conf-lbl">Match Score</span>
+        </div>
+      </div>
+      <div class="cand-meta">
+        <div><b>Age / City:</b> <span class="num">${esc(c.age_range)}</span> &bull; ${esc(c.primary_city)}</div>
+        <div><b>Associates:</b> ${esc((c.associates_preview||[]).join(', ') || 'None indexed')}</div>
+        <div><b>Match basis:</b> ${esc((c.reasons||[]).join(' · '))}</div>
+        <div><b>Source freshness:</b> <span class="num">${esc(c.freshness)}</span></div>
+      </div>
+      <div style="margin-top:auto;display:flex;justify-content:flex-end;">
+        <button class="btn sm" onclick="openDossier(${idx})">Open Correlated Dossier →</button>
+      </div>
     </div>`).join('');
 }
 
+function openDossier(idx){
+  const cand = candidates[idx];
+  if(!cand) return;
+  activeEntity = cand.entity;
+  activeTab = 1;
+  document.getElementById('field-filter').value = '';
+  document.getElementById('view-candidates').style.display = 'none';
+  document.getElementById('view-dossier').style.display = 'block';
+  const isLocal = activeEntity.dataset === 'LOCAL CASE RECORD';
+  const b = document.getElementById('d-dataset-badge');
+  b.textContent = activeEntity.dataset || 'LOCAL CASE RECORD';
+  b.className = 'badge ' + (isLocal ? 'live' : 'sample');
+  document.getElementById('d-id').textContent = activeEntity.entity_id;
+  document.getElementById('d-name').textContent = activeEntity.full_name;
+  document.getElementById('d-meta').innerHTML =
+    `Aliases: ${esc((activeEntity.aliases||[]).join(', ') || 'None')} &bull; Age: <span class="num">${esc(activeEntity.age_range)}</span> &bull; ${esc(activeEntity.primary_city)} &bull; Freshness: <span class="num">${esc(activeEntity.freshness)}</span>`;
+  document.getElementById('btn-del-ent').style.display = isLocal ? 'inline-block' : 'none';
+  setDossierTab(1);
+}
 
-    const el=id=>document.getElementById(id);
-    function node(tag,text){const n=document.createElement(tag);n.textContent=text;return n;}
-    async function api(path,options){
-      const response=await fetch(path,options);const data=await response.json();
-      if(!response.ok||data.ok===false)throw new Error(data.error||'Request failed');
-      return data;
-    }
-    async function loadCases(){
-      try{
-        const d=await api('/api/cases');
-        if(!Array.isArray(d.cases))throw new Error('Invalid case response');
-        const selected=el('ev-case').value;
-        const counts=new Map();for(const c of d.cases)counts.set(c.case_id,(counts.get(c.case_id)||0)+1);
-        const options=[new Option('Select a case explicitly','')];
-        const cards=d.cases.map(c=>{
-          const card=node('div','');card.className='card';
-          card.append(node('h3',c.title),node('p',c.case_id),node('p',c.created),node('p',c.summary),node('p','Stored evidence records: '+c.evidence.length));
-          if(counts.get(c.case_id)===1)options.push(new Option(c.title+' — '+c.case_id,c.case_id));
-          else card.append(node('p','Duplicate legacy identifier: attachment blocked until reviewed.'));
-          return card;
-        });
-        el('c-list').replaceChildren(...cards);el('ev-case').replaceChildren(...options);
-        if(options.some(o=>o.value===selected))el('ev-case').value=selected;
-        el('case-status').textContent='Local cases loaded. Live external lookup is not integrated in this desktop edition.';
-      }catch(e){el('case-status').textContent='Load failed: '+e.message;el('ev-case').replaceChildren(new Option('Cases unavailable',''));}
-    }
-    async function addCase(){
-      const title=el('c-title').value,summary=el('c-sum').value;
-      el('create-case').disabled=true;
-      try{
-        const d=await api('/api/cases',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({title,summary})});
-        if(d.ok!==true||!d.case?.case_id)throw new Error('Missing case receipt');
-        if(el('c-title').value===title)el('c-title').value='';
-        if(el('c-sum').value===summary)el('c-sum').value='';
-        await loadCases();
-      }catch(e){el('case-status').textContent='Creation not confirmed: '+e.message+' — input retained.';}
-      finally{el('create-case').disabled=false;}
-    }
-    async function verifyEv(){
-      const path=el('ev-path').value.trim(),case_id=el('ev-case').value;
-      if(!path||!case_id){el('ev-out').textContent='Choose a specific case and local file.';return;}
-      el('verify-evidence').disabled=true;
-      try{
-        const d=await api('/api/verify-evidence',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({path,case_id})});
-        if(d.persisted!==true||d.case_id!==case_id||d.receipt?.case_id!==case_id)throw new Error('Missing or mismatched persistence receipt');
-        el('ev-out').textContent=JSON.stringify(d.receipt,null,2);
-        await loadCases();
-      }catch(e){el('ev-out').textContent='Attachment not confirmed: '+e.message+' — inspect selected case before retrying.';}
-      finally{el('verify-evidence').disabled=false;}
-    }
-    loadCases();loadOsParity('os-grid').catch(()=>{el('os-pill').textContent='HOST UNAVAILABLE';});
+function closeDossier(){
+  activeEntity = null;
+  document.getElementById('view-dossier').style.display = 'none';
+  document.getElementById('view-candidates').style.display = 'block';
+}
+
+function setDossierTab(num){
+  activeTab = num;
+  document.querySelectorAll('.dtab').forEach(b => b.classList.toggle('active', Number(b.dataset.tab) === num));
+  renderDossierTab();
+}
+
+function provBadge(p){
+  return `<span class="badge ${p==='VERIFIED'?'ver':'inf'}">${esc(p || 'INFERRED')}</span>`;
+}
+
+function matchesFilter(obj, flt){
+  if(!flt) return true;
+  return JSON.stringify(obj).toLowerCase().includes(flt);
+}
+
+function renderDossierTab(){
+  if(!activeEntity) return;
+  const e = activeEntity;
+  const flt = (document.getElementById('field-filter').value || '').trim().toLowerCase();
+  const body = document.getElementById('dossier-body');
+
+  if(activeTab === 1){
+    const p0 = (e.phones||[])[0]?.value || 'None';
+    const m0 = (e.emails||[])[0]?.value || 'None';
+    const a0 = (e.addresses||[])[0]?.value || 'None';
+    const h0 = (e.digital_footprint||[])[0]?.handle || 'None';
+    body.innerHTML = `
+      <div class="kpi-grid">
+        <div class="kpi"><label>Primary Phone</label><div class="val num">${esc(p0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(p0)},'Phone')">Copy</button></div>
+        <div class="kpi"><label>Primary Email</label><div class="val num">${esc(m0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(m0)},'Email')">Copy</button></div>
+        <div class="kpi"><label>Current Address</label><div class="val">${esc(a0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(a0)},'Address')">Copy</button></div>
+        <div class="kpi"><label>Primary Handle</label><div class="val num">${esc(h0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(h0)},'Handle')">Copy</button></div>
+      </div>
+      <div class="attr-row" style="margin-bottom:10px;">
+        <div class="attr-main">
+          <div class="attr-val">Correlated Summary</div>
+          <div class="attr-sub">${esc(e.summary)}</div>
+        </div>
+      </div>
+      <div class="attr-row">
+        <div class="attr-main">
+          <div class="attr-val" style="color:var(--gold);">Jurisdiction &amp; Coverage Caveat</div>
+          <div class="attr-sub">${esc(e.jurisdiction_note || 'Local / sample scope only.')}</div>
+        </div>
+        <span class="badge sample">NON-FCRA</span>
+      </div>`;
+  } else if(activeTab === 2){
+    const phones = (e.phones||[]).filter(x => matchesFilter(x, flt));
+    const emails = (e.emails||[]).filter(x => matchesFilter(x, flt));
+    const addrs = (e.addresses||[]).filter(x => matchesFilter(x, flt));
+    body.innerHTML = `
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Phone Numbers (${phones.length})</h3>
+      <div class="attr-list" style="margin-bottom:14px;">
+        ${phones.map(p => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val num">${esc(p.value)}</div><div class="attr-sub">${esc(p.type)} &bull; ${esc(p.carrier||'Carrier Unverified')} &bull; Source: ${esc(p.source)} (<span class="num">${esc(p.date)}</span>)</div></div>
+          <div class="attr-actions">${provBadge(p.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(p.value)},'Phone')">Copy</button></div>
+        </div>`).join('') || '<div class="attr-sub">No matching phones.</div>'}
+      </div>
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Email Addresses (${emails.length})</h3>
+      <div class="attr-list" style="margin-bottom:14px;">
+        ${emails.map(m => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val num">${esc(m.value)}</div><div class="attr-sub">Source: ${esc(m.source)} (<span class="num">${esc(m.date)}</span>)</div></div>
+          <div class="attr-actions">${provBadge(m.provenance)}<button class="btn cyan sm" onclick="probeInline(${JSON.stringify(m.value)},'email')">Live DNS Probe</button><button class="btn ghost sm" onclick="copyText(${JSON.stringify(m.value)},'Email')">Copy</button></div>
+        </div>`).join('') || '<div class="attr-sub">No matching emails.</div>'}
+      </div>
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Residential Address History (${addrs.length})</h3>
+      <div class="attr-list">
+        ${addrs.map(a => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val">${esc(a.value)}</div><div class="attr-sub">Span: <span class="num">${esc(a.span)}</span> &bull; Source: ${esc(a.source)} (<span class="num">${esc(a.date)}</span>)</div></div>
+          <div class="attr-actions">${provBadge(a.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(a.value)},'Address')">Copy</button></div>
+        </div>`).join('') || '<div class="attr-sub">No matching addresses.</div>'}
+      </div>`;
+  } else if(activeTab === 3){
+    const assocs = (e.associates||[]).filter(x => matchesFilter(x, flt));
+    body.innerHTML = `
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Correlated Associates &amp; Relatives (${assocs.length})</h3>
+      <div class="attr-list">
+        ${assocs.map(a => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val">${esc(a.name)}</div><div class="attr-sub">Basis: ${esc(a.relation)} &bull; Source: ${esc(a.source)} (<span class="num">${esc(a.date)}</span>)</div></div>
+          <div class="attr-actions">${provBadge(a.provenance)}<button class="btn sm" onclick="quickQuery(${JSON.stringify(a.name)})">Pivot Search →</button></div>
+        </div>`).join('') || '<div class="attr-sub">No correlated associates match this filter.</div>'}
+      </div>`;
+  } else if(activeTab === 4){
+    const recs = (e.public_records||[]).filter(x => matchesFilter(x, flt));
+    const evs = (e.evidence||[]).filter(x => matchesFilter(x, flt));
+    body.innerHTML = `
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Public, Corporate &amp; Court Index (${recs.length})</h3>
+      <div class="attr-list" style="margin-bottom:16px;">
+        ${recs.map(r => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val">${esc(r.title)}</div><div class="attr-sub"><span class="num">${esc(r.record_id)}</span> &bull; ${esc(r.category)} &bull; ${esc(r.jurisdiction)} (<span class="num">${esc(r.date)}</span>)</div></div>
+          <div class="attr-actions">${provBadge(r.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(r.record_id + ' — ' + r.title)},'Citation')">Copy</button></div>
+        </div>`).join('') || '<div class="attr-sub">No public/court records in this dossier.</div>'}
+      </div>
+      <h3 style="font-size:12px;color:var(--gold);text-transform:uppercase;margin-bottom:8px;">Cryptographic File Evidence (Real SHA-256 + Windows Authenticode)</h3>
+      <div style="display:flex;gap:8px;margin-bottom:10px;">
+        <input id="ev-path-in" style="flex:1;background:#080b10;border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:8px;font-size:12.5px;" placeholder="Full local path to verify &amp; hash (e.g. C:\\Windows\\System32\\notepad.exe)">
+        <button class="btn cyan sm" onclick="verifyEvidenceFile()">Hash SHA-256 &amp; Verify</button>
+      </div>
+      <div id="ev-live-result" class="attr-list">
+        ${evs.map(ev => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val num">${esc(ev.path)}</div><div class="attr-sub num">SHA-256: ${esc(ev.sha256)} &bull; Sig: ${esc(ev.signature_status||ev.authenticode||'Unavailable')} (${esc(ev.verified_at||'')})</div></div>
+          <div class="attr-actions">${provBadge('VERIFIED')}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(ev.sha256)},'SHA-256')">Copy Hash</button></div>
+        </div>`).join('') || '<div class="attr-sub">No local file evidence hashed into this subject yet.</div>'}
+      </div>`;
+  } else if(activeTab === 5){
+    const dfs = (e.digital_footprint||[]).filter(x => matchesFilter(x, flt));
+    body.innerHTML = `
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Digital &amp; Social Footprint (${dfs.length})</h3>
+      <div class="attr-list">
+        ${dfs.map(df => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val num">${esc(df.handle)} <span style="font-weight:400;color:var(--muted);">(${esc(df.platform)})</span></div><div class="attr-sub">Source: ${esc(df.source)} (<span class="num">${esc(df.date)}</span>)</div></div>
+          <div class="attr-actions">${provBadge(df.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(df.handle)},'Handle')">Copy</button></div>
+        </div>`).join('') || '<div class="attr-sub">No matching handles or domains.</div>'}
+      </div>`;
+  }
+}
+
+async function probeInline(val, mode){
+  const r = await (await fetch('/api/osint/probe', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({query:val, mode})})).json();
+  if(r.ok && r.probe){
+    const summary = (r.probe.checks||[]).map(c => `${c.label}: ${c.value}`).join(' | ');
+    toast(summary.slice(0, 120));
+  }
+}
+
+async function verifyEvidenceFile(){
+  const path = document.getElementById('ev-path-in')?.value.trim();
+  if(!path) return toast('Enter a local file path to verify', true);
+  const r = await fetch('/api/verify-evidence', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ path, entity_id: activeEntity?.entity_id || '' })
+  });
+  const d = await r.json();
+  if(!r.ok || !d.ok) return toast(d.error || 'Verification failed', true);
+  activeEntity.evidence = [d, ...(activeEntity.evidence || [])];
+  renderDossierTab();
+  toast(`SHA-256 verified: ${d.sha256.slice(0, 16)}…`);
+}
+
+async function exportDossier(fmt){
+  if(!activeEntity) return;
+  const r = await fetch('/api/dossier/export', {
+    method: 'POST', headers: {'Content-Type':'application/json'},
+    body: JSON.stringify({ entity: activeEntity, format: fmt })
+  });
+  const d = await r.json();
+  if(!d.ok) return toast(d.error || 'Export failed', true);
+  toast(`Exported ${fmt.toUpperCase()} (${d.bytes} B) → ${d.path}`);
+}
+
+function toggleAddModal(show){
+  document.getElementById('add-modal').classList.toggle('show', show);
+  if(show) document.getElementById('n-name').focus();
+}
+
+async function submitLocalEntity(){
+  const payload = {
+    full_name: document.getElementById('n-name').value.trim(),
+    primary_city: document.getElementById('n-city').value.trim(),
+    phone: document.getElementById('n-phone').value.trim(),
+    email: document.getElementById('n-email').value.trim(),
+    address: document.getElementById('n-addr').value.trim(),
+    handle: document.getElementById('n-handle').value.trim(),
+    summary: document.getElementById('n-sum').value.trim(),
+  };
+  if(!payload.full_name) return toast('Subject full name is required', true);
+  const r = await (await fetch('/api/entities', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)})).json();
+  if(!r.ok) return toast(r.error || 'Save failed', true);
+  toggleAddModal(false);
+  ['n-name','n-city','n-phone','n-email','n-addr','n-handle','n-sum'].forEach(id => document.getElementById(id).value = '');
+  toast(`Saved local subject ${r.entity.entity_id}`);
+  quickQuery(r.entity.full_name);
+}
+
+async function deleteSelectedLocal(){
+  if(!activeEntity) return;
+  const r = await (await fetch(`/api/entities/${encodeURIComponent(activeEntity.entity_id)}`, {method:'DELETE'})).json();
+  if(!r.ok) return toast(r.error || 'Delete failed', true);
+  toast(`Deleted ${activeEntity.entity_id}`);
+  closeDossier();
+  runSearch();
+}
+
+function wipeSession(){
+  recentQueries = [];
+  activeEntity = null;
+  document.getElementById('q-input').value = '';
+  document.getElementById('field-filter').value = '';
+  document.getElementById('live-probe-box').style.display = 'none';
+  document.getElementById('view-dossier').style.display = 'none';
+  document.getElementById('view-candidates').style.display = 'block';
+  renderRecents();
+  onQueryInput();
+  runSearch();
+  toast('Session search history, active filters, and probe state wiped.');
+}
+
+// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-5 switch dossier tabs
+window.addEventListener('keydown', e => {
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  const typing = tag === 'input' || tag === 'textarea';
+  if((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k'){
+    e.preventDefault();
+    document.getElementById('q-input').focus();
+    document.getElementById('q-input').select();
+    return;
+  }
+  if(e.key === '/' && !typing){
+    e.preventDefault();
+    document.getElementById('q-input').focus();
+    return;
+  }
+  if(e.key === 'Escape'){
+    if(document.getElementById('add-modal').classList.contains('show')){ toggleAddModal(false); return; }
+    document.getElementById('q-input').value = '';
+    onQueryInput();
+    if(activeEntity) closeDossier();
+    return;
+  }
+  if(!typing && activeEntity && ['1','2','3','4','5'].includes(e.key)){
+    setDossierTab(Number(e.key));
+  }
+});
+
+(async function init(){
+  try {
+    const p = await (await fetch('/api/platform')).json();
+    document.getElementById('os-badge').textContent = (p.os_label || 'WINDOWS').toUpperCase() + ' EDITION';
+  } catch(_){}
+  runSearch();
+})();
 </script>
 </body>
 </html>
