@@ -1,20 +1,30 @@
-"""Bobby's Case File (Atlas Verify) — People-Search, Entity Correlation, Identity Lookup & Cryptographic Evidence Workbench.
+"""Bobby's Case File (Atlas Verify) desktop engine: local subjects, explicit evidence association and verifiable exports.
 
-Zero Dark Patterns & ZIES v1.0 Integrity:
-  - Explicit Non-FCRA / personal-research framing and jurisdiction caveats.
-  - Strictly separates SAMPLE BENCHMARK correlation entities from LOCAL CASE RECORDS and LIVE OSINT PROBES.
-  - Real local DNS resolution, email syntax/domain checks, NANP structure parsing, SHA-256/MD5 hashing, Windows Authenticode verification, and JSON/CSV/Markdown dossier exports to disk.
+Integrity rules (ZIES v1.0):
+  - SAMPLE BENCHMARK entities are synthetic and labelled; they never receive evidence and are never mixed with local records.
+  - Evidence is acquired only after an explicit, existing local destination (case or local subject) is selected.
+  - Stores are read strictly and written atomically under an exclusive lock; unreadable stores fail closed and are never reset.
+  - Opt-out (suppression) entries are stored as unsalted SHA-256 identifier hashes and apply to search, attachment and export.
+  - Exports are built from server-side records only and carry an HMAC-SHA256 sidecar keyed to this install, so later
+    modification is detectable. This is not a third-party signature, trusted timestamp or proof of identity.
 """
 from __future__ import annotations
 
 import csv
 import hashlib
+import hmac
 import io
 import json
+import os
 import re
+import secrets
 import socket
+import stat
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from uuid import uuid4
+
 from flask import Flask, jsonify, request, send_from_directory
 import platform_exclusive
 
@@ -122,12 +132,34 @@ SAMPLE_ENTITIES = [
 ]
 
 
+class CaseError(ValueError):
+    pass
+
+
+SAMPLE_DATASET = "SAMPLE BENCHMARK"
+LOCAL_DATASET = "LOCAL CASE RECORD"
+ENTERED_PROVENANCE = "INVESTIGATOR-ENTERED"
+SIDECAR_SUFFIX = ".integrity.json"
+
+
+def _data_dir() -> Path:
+    return platform_exclusive.local_data_dir("bobbys-case-file")
+
+
 def _db() -> Path:
-    return platform_exclusive.local_data_dir("bobbys-case-file") / "cases.json"
+    return _data_dir() / "cases.json"
 
 
 def _entities_db() -> Path:
-    return platform_exclusive.local_data_dir("bobbys-case-file") / "local_entities.json"
+    return _db().with_name("local_entities.json")
+
+
+def _suppression_db() -> Path:
+    return _db().with_name("suppressions.json")
+
+
+def _key_path() -> Path:
+    return _db().with_name("export-integrity.key")
 
 
 def _export_dir() -> Path:
@@ -135,10 +167,14 @@ def _export_dir() -> Path:
     try:
         docs.mkdir(parents=True, exist_ok=True)
         return docs
-    except Exception:
-        fb = platform_exclusive.local_data_dir("bobbys-case-file") / "exports"
+    except OSError:
+        fb = _data_dir() / "exports"
         fb.mkdir(parents=True, exist_ok=True)
         return fb
+
+
+def _iso_now() -> str:
+    return datetime.now(timezone.utc).isoformat()
 
 
 def _now_utc() -> str:
@@ -150,42 +186,309 @@ def _slugify(val: str) -> str:
     return s[:48] or "dossier"
 
 
+# ---------------------------------------------------------------- strict JSON stores
+
+def unique_object(pairs):
+    obj = {}
+    for key, value in pairs:
+        if key in obj:
+            raise CaseError("Duplicate JSON key")
+        obj[key] = value
+    return obj
+
+
+def _valid_case(row) -> bool:
+    return (isinstance(row, dict) and all(isinstance(row.get(k), str) for k in ("case_id", "title", "created", "summary"))
+            and isinstance(row.get("evidence"), list) and bool(row["case_id"].strip()))
+
+
+def _valid_entity(row) -> bool:
+    return (isinstance(row, dict) and isinstance(row.get("entity_id"), str) and bool(row["entity_id"].strip())
+            and isinstance(row.get("full_name"), str) and isinstance(row.get("evidence", []), list)
+            and row.get("dataset", LOCAL_DATASET) == LOCAL_DATASET)
+
+
+def _valid_suppression(row) -> bool:
+    return isinstance(row, dict) and isinstance(row.get("hash"), str) and len(row["hash"]) == 64
+
+
+def _read_list(path: Path, valid, label: str) -> list:
+    if path.is_symlink():
+        raise CaseError(f"Unsafe {label} store")
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return []
+    try:
+        rows = json.loads(raw.decode("utf-8"), object_pairs_hook=unique_object)
+        if not isinstance(rows, list):
+            raise CaseError(f"Invalid {label} list")
+        if not all(valid(row) for row in rows):
+            raise CaseError(f"Invalid stored {label}")
+    except (ValueError, TypeError, UnicodeError) as exc:
+        raise CaseError(f"Existing {label} store unreadable; original preserved") from exc
+    return rows
+
+
 def load_cases() -> list:
-    p = _db()
-    if p.exists():
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(d, list):
-                return d
-        except Exception:
-            pass
-    return []
-
-
-def save_cases(items: list) -> None:
-    p = _db()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+    return _read_list(_db(), _valid_case, "case")
 
 
 def load_local_entities() -> list:
-    p = _entities_db()
-    if p.exists():
-        try:
-            d = json.loads(p.read_text(encoding="utf-8"))
-            if isinstance(d, list):
-                return d
-        except Exception:
-            pass
-    return []
+    return _read_list(_entities_db(), _valid_entity, "subject")
 
 
-def save_local_entities(items: list) -> None:
-    p = _entities_db()
-    p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(items, indent=2, ensure_ascii=False), encoding="utf-8")
+def load_suppressions() -> list:
+    return _read_list(_suppression_db(), _valid_suppression, "suppression")
 
 
+def _mutate(path: Path, loader, change):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".write-lock")
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    except FileExistsError as exc:
+        raise CaseError("Store busy or interrupted; inspect lock before retry") from exc
+    pending = None
+    try:
+        os.close(fd)
+        rows = loader()
+        result = change(rows)
+        payload = json.dumps(rows, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as out:
+            pending = Path(out.name)
+            out.write(payload)
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(pending, path)
+        pending = None
+        return result
+    finally:
+        if pending is not None:
+            pending.unlink(missing_ok=True)
+        lock.unlink()
+
+
+def mutate(change):
+    return _mutate(_db(), load_cases, change)
+
+
+def text_field(body, key, limit, optional=False):
+    if not isinstance(body, dict):
+        raise CaseError("JSON object required")
+    v = body.get(key, "" if optional else None)
+    if v is None and optional:
+        v = ""
+    if not isinstance(v, str) or len(v) > limit or (not optional and not v.strip()):
+        raise CaseError("Invalid " + key)
+    return v
+
+
+def _exactly_one(rows, key, value, label):
+    matches = [row for row in rows if row.get(key) == value]
+    if len(matches) != 1:
+        raise CaseError(f"Select one existing {label}; unknown or duplicate identifier")
+    return matches[0]
+
+
+def selected_case(rows, case_id):
+    return _exactly_one(rows, "case_id", case_id, "case")
+
+
+def selected_entity(rows, entity_id):
+    return _exactly_one(rows, "entity_id", entity_id, "local subject")
+
+
+# ---------------------------------------------------------------- suppression / opt-out
+
+def _norm_name(v: str) -> str:
+    return " ".join(re.sub(r"[^\w\s'-]", " ", v.lower()).split())
+
+
+def _identifier_keys(full_name="", emails=(), phones=()) -> set:
+    keys = set()
+    if _norm_name(full_name or ""):
+        keys.add("name:" + _norm_name(full_name))
+    for e in emails:
+        e = (e or "").strip().lower()
+        if e:
+            keys.add("email:" + e)
+    for p in phones:
+        d = _normalize_phone(p or "")
+        if len(d) >= 7:
+            keys.add("phone:" + d)
+    return keys
+
+
+def _hash_key(k: str) -> str:
+    return hashlib.sha256(k.encode("utf-8")).hexdigest()
+
+
+def entity_identifier_hashes(ent: dict) -> set:
+    names = [ent.get("full_name") or ""] + list(ent.get("aliases") or [])
+    keys = set()
+    for n in names:
+        keys |= _identifier_keys(full_name=n)
+    keys |= _identifier_keys(emails=[e.get("value", "") for e in ent.get("emails") or []],
+                             phones=[p.get("value", "") for p in ent.get("phones") or []])
+    return {_hash_key(k) for k in keys}
+
+
+def suppressed_hashes() -> set:
+    return {row["hash"] for row in load_suppressions()}
+
+
+def is_suppressed(ent: dict, hashes: set | None = None) -> bool:
+    hashes = suppressed_hashes() if hashes is None else hashes
+    return bool(entity_identifier_hashes(ent) & hashes)
+
+
+def add_suppression(body) -> dict:
+    if not isinstance(body, dict):
+        raise CaseError("JSON object required")
+    name = text_field(body, "full_name", 500, optional=True)
+    email = text_field(body, "email", 500, optional=True)
+    phone = text_field(body, "phone", 100, optional=True)
+    hashes = {_hash_key(k) for k in _identifier_keys(name, [email], [phone])}
+    if not hashes:
+        raise CaseError("Provide a name, email or phone to suppress")
+    def add(rows):
+        known = {r["hash"] for r in rows}
+        new = [{"hash": h, "created": _iso_now()} for h in sorted(hashes - known)]
+        rows.extend(new)
+        return len(new)
+    added = _mutate(_suppression_db(), load_suppressions, add)
+    # Raw identifiers are not stored; only their SHA-256 hashes.
+    return {"ok": True, "identifiers": len(hashes), "added": added}
+
+
+# ---------------------------------------------------------------- cases, subjects and evidence
+
+def create_case(body):
+    title = text_field(body, "title", 500)
+    summary = text_field(body, "summary", 200000, optional=True)
+    row = {"case_id": "CASE-" + uuid4().hex, "title": title, "created": _iso_now(), "summary": summary, "evidence": []}
+    def add(rows):
+        rows.insert(0, row)
+        return row
+    return mutate(add)
+
+
+def create_local_entity(body) -> dict:
+    full_name = text_field(body, "full_name", 500).strip()
+    fields = {k: text_field(body, k, 2000, optional=True).strip()
+              for k in ("aliases", "age_range", "primary_city", "summary", "phone", "email", "address", "handle")}
+    now = _iso_now()
+    day = now[:10]
+    def entered(extra):
+        return {**extra, "provenance": ENTERED_PROVENANCE, "source": "Local case entry (not independently verified)", "date": day}
+    ent = {
+        "entity_id": "ENT-LOCAL-" + uuid4().hex,
+        "dataset": LOCAL_DATASET,
+        "full_name": full_name,
+        "aliases": [x.strip() for x in fields["aliases"].split(",") if x.strip()],
+        "age_range": fields["age_range"] or "Unspecified",
+        "primary_city": fields["primary_city"] or "Unspecified",
+        "summary": fields["summary"] or "User-entered local investigation subject.",
+        "recorded_utc": now,
+        "freshness": f"Entered {day} (entry date, not an observation date)",
+        "jurisdiction_note": "Local investigator-maintained record (Non-FCRA). Entered values are not independently verified.",
+        "phones": [entered({"value": fields["phone"], "type": "Entered", "carrier": "Unverified"})] if fields["phone"] else [],
+        "emails": [entered({"value": fields["email"]})] if fields["email"] else [],
+        "addresses": [entered({"value": fields["address"], "span": "Reported"})] if fields["address"] else [],
+        "associates": [],
+        "public_records": [],
+        "digital_footprint": [entered({"platform": "Handle", "handle": fields["handle"], "url": ""})] if fields["handle"] else [],
+        "evidence": [],
+    }
+    if is_suppressed(ent):
+        raise CaseError("Subject matches an opt-out/suppression entry; not stored")
+    def add(rows):
+        rows.insert(0, ent)
+        return ent
+    return _mutate(_entities_db(), load_local_entities, add)
+
+
+def delete_local_entity(entity_id: str) -> None:
+    def drop(rows):
+        target = selected_entity(rows, entity_id)
+        rows.remove(target)
+    _mutate(_entities_db(), load_local_entities, drop)
+
+
+def file_receipt(raw_path):
+    path = Path(raw_path)
+    if not path.is_absolute() or path.is_symlink():
+        raise CaseError("Choose an absolute, non-symlink local file")
+    # Reject nonregular inputs before opening; compare descriptor and pathname
+    # metadata before and after reading to detect ordinary concurrent changes.
+    before = path.stat()
+    if not stat.S_ISREG(before.st_mode):
+        raise CaseError("Regular files only")
+    digest = hashlib.sha256()
+    count = 0
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    def signature(st):
+        return (st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = os.fstat(stream.fileno())
+        if not stat.S_ISREG(opened.st_mode) or signature(opened) != signature(before):
+            raise CaseError("File changed before acquisition")
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+            count += len(chunk)
+            if count > opened.st_size:
+                raise CaseError("File grew during acquisition")
+        after = os.fstat(stream.fileno())
+    if count != opened.st_size or signature(after) != signature(opened) or signature(path.stat()) != signature(opened):
+        raise CaseError("File changed during acquisition; retry with stable source")
+    # A hash is not an identity finding, trusted timestamp or proof of signature validity.
+    return {"ok": True, "evidence_id": uuid4().hex, "name": path.name,
+            "path": str(path.resolve()), "size_bytes": count, "sha256": digest.hexdigest(),
+            "modified_utc": datetime.fromtimestamp(opened.st_mtime, tz=timezone.utc).isoformat(),
+            "acquired_utc": _iso_now(),
+            "evidence_status": "SHA-256 computed from selected local file",
+            "signature_status": "NOT_VERIFIED", "identity_confirmed": False}
+
+
+def attach_evidence(body):
+    """Hash a local file into exactly one explicitly selected, existing destination.
+
+    The destination is validated before the file is read and again under the write lock;
+    no destination, an unknown/duplicate identifier, a sample entity or a suppressed subject
+    all fail without acquisition or any store change.
+    """
+    if not isinstance(body, dict):
+        raise CaseError("JSON object required")
+    has_case = bool(str(body.get("case_id") or "").strip())
+    has_entity = bool(str(body.get("entity_id") or "").strip())
+    if has_case == has_entity:
+        raise CaseError("Select exactly one destination: an existing case or local subject")
+    path = text_field(body, "path", 8192)
+    if has_case:
+        case_id = text_field(body, "case_id", 500)
+        selected_case(load_cases(), case_id)
+        receipt = file_receipt(path)
+        receipt["case_id"] = case_id
+        def add(rows):
+            selected_case(rows, case_id)["evidence"].insert(0, receipt)
+            return receipt
+        return mutate(add)
+    entity_id = text_field(body, "entity_id", 500)
+    hashes = suppressed_hashes()
+    if is_suppressed(selected_entity(load_local_entities(), entity_id), hashes):
+        raise CaseError("Subject is suppressed (opt-out); evidence not acquired")
+    receipt = file_receipt(path)
+    receipt["entity_id"] = entity_id
+    def add_entity(rows):
+        ent = selected_entity(rows, entity_id)
+        ent.setdefault("evidence", []).insert(0, receipt)
+        ent["last_evidence_acquired_utc"] = receipt["acquired_utc"]
+        return receipt
+    return _mutate(_entities_db(), load_local_entities, add_entity)
+
+
+# ---------------------------------------------------------------- search helpers (unchanged scoring)
 def detect_query_mode(q: str) -> str:
     s = (q or "").strip()
     if not s:
@@ -363,30 +666,208 @@ def live_osint_probe(query: str, mode: str) -> dict:
     return out
 
 
+
+
+# ---------------------------------------------------------------- exports with integrity sidecar
+
+_FORMULA_PREFIX = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _cell(v) -> str:
+    s = "" if v is None else str(v)
+    return "'" + s if s.startswith(_FORMULA_PREFIX) else s
+
+
 def _export_dossier_csv(ent: dict) -> str:
     buf = io.StringIO()
     w = csv.writer(buf)
-    w.writerow(["Section", "Type/Platform", "Value", "Provenance", "Source", "Date"])
+    def row(*vals):
+        w.writerow([_cell(v) for v in vals])
+    row("Section", "Type/Platform", "Value", "Provenance", "Source", "Date")
+    row("Subject", ent.get("entity_id", ""), ent.get("full_name", ""), "", "", "")
+    row("Dataset", "", ent.get("dataset", ""), "", "", "")
     for p in ent.get("phones") or []:
-        w.writerow(["Phone", p.get("type", ""), p.get("value", ""), p.get("provenance", ""), p.get("source", ""), p.get("date", "")])
+        row("Phone", p.get("type", ""), p.get("value", ""), p.get("provenance", ""), p.get("source", ""), p.get("date", ""))
     for e in ent.get("emails") or []:
-        w.writerow(["Email", "Email", e.get("value", ""), e.get("provenance", ""), e.get("source", ""), e.get("date", "")])
+        row("Email", "Email", e.get("value", ""), e.get("provenance", ""), e.get("source", ""), e.get("date", ""))
     for a in ent.get("addresses") or []:
-        w.writerow(["Address", a.get("span", ""), a.get("value", ""), a.get("provenance", ""), a.get("source", ""), a.get("date", "")])
+        row("Address", a.get("span", ""), a.get("value", ""), a.get("provenance", ""), a.get("source", ""), a.get("date", ""))
     for r in ent.get("associates") or []:
-        w.writerow(["Associate", r.get("relation", ""), r.get("name", ""), r.get("provenance", ""), r.get("source", ""), r.get("date", "")])
+        row("Associate", r.get("relation", ""), r.get("name", ""), r.get("provenance", ""), r.get("source", ""), r.get("date", ""))
     for pr in ent.get("public_records") or []:
-        w.writerow(["Public Record", pr.get("category", ""), f"{pr.get('record_id', '')}: {pr.get('title', '')}", pr.get("provenance", ""), pr.get("jurisdiction", ""), pr.get("date", "")])
+        row("Public Record", pr.get("category", ""), f"{pr.get('record_id', '')}: {pr.get('title', '')}", pr.get("provenance", ""), pr.get("jurisdiction", ""), pr.get("date", ""))
     for df in ent.get("digital_footprint") or []:
-        w.writerow(["Digital Footprint", df.get("platform", ""), df.get("handle", ""), df.get("provenance", ""), df.get("source", ""), df.get("date", "")])
+        row("Digital Footprint", df.get("platform", ""), df.get("handle", ""), df.get("provenance", ""), df.get("source", ""), df.get("date", ""))
     for ev in ent.get("evidence") or []:
-        w.writerow(["Cryptographic Evidence", ev.get("signature_status", ""), f"{ev.get('path', '')} (SHA-256: {ev.get('sha256', '')})", "VERIFIED", "Local OS Hash", ev.get("verified_at", "")])
+        row("File Evidence", ev.get("signature_status", "NOT_VERIFIED"), f"{ev.get('path', '')} (SHA-256: {ev.get('sha256', '')})",
+            "SHA-256 COMPUTED", "Selected local file", ev.get("acquired_utc") or ev.get("verified_at", ""))
     return buf.getvalue()
 
 
-def start_server(port: int, bundle_root: Path, meta: dict):
+def _integrity_key() -> bytes:
+    path = _key_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0), 0o600)
+    except FileExistsError:
+        if path.is_symlink():
+            raise CaseError("Unsafe integrity key")
+        key = path.read_bytes()
+        if len(key) != 32:
+            raise CaseError("Integrity key unreadable; exports disabled until resolved")
+        return key
+    key = secrets.token_bytes(32)
+    with os.fdopen(fd, "wb") as out:
+        out.write(key)
+        out.flush()
+        os.fsync(out.fileno())
+    return key
+
+
+def _mac(key: bytes, data: bytes) -> str:
+    return hmac.new(key, data, hashlib.sha256).hexdigest()
+
+
+def _write_atomic(path: Path, data: bytes) -> None:
+    with tempfile.NamedTemporaryFile(dir=path.parent, prefix=path.name + ".", delete=False) as out:
+        pending = Path(out.name)
+        try:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        except BaseException:
+            pending.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(pending, path)
+    except BaseException:
+        pending.unlink(missing_ok=True)
+        raise
+
+
+def find_entity(entity_id: str) -> dict:
+    for ent in SAMPLE_ENTITIES:
+        if ent["entity_id"] == entity_id:
+            return ent
+    return selected_entity(load_local_entities(), entity_id)
+
+
+def export_dossier(body) -> dict:
+    """Export a server-side record (never a client-supplied payload) plus an integrity sidecar."""
+    entity_id = text_field(body, "entity_id", 500)
+    fmt = text_field(body, "format", 10).lower()
+    if fmt not in ("json", "csv"):
+        raise CaseError(f"Unsupported format: {fmt}")
+    ent = find_entity(entity_id)
+    if is_suppressed(ent):
+        raise CaseError("Subject is suppressed (opt-out); export refused")
+    exported = _iso_now()
+    if fmt == "json":
+        doc = {"export_kind": "bobbys-case-file-dossier", "exported_utc": exported, "dataset": ent.get("dataset"),
+               "synthetic": ent.get("dataset") == SAMPLE_DATASET, "identity_confirmed": False, "dossier": ent}
+        data = json.dumps(doc, indent=2, ensure_ascii=False, allow_nan=False).encode("utf-8")
+    else:
+        data = _export_dossier_csv(ent).encode("utf-8")
+    key = _integrity_key()
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
+    out_dir = _export_dir()
+    out_path = out_dir / f"{_slugify(entity_id)}_{stamp}_{uuid4().hex[:8]}.{fmt}"
+    manifest = {
+        "file": out_path.name, "bytes": len(data), "sha256": hashlib.sha256(data).hexdigest(),
+        "hmac_sha256": _mac(key, data), "key_id": hashlib.sha256(key).hexdigest()[:16],
+        "entity_id": entity_id, "dataset": ent.get("dataset"), "exported_utc": exported,
+        "algorithm": "HMAC-SHA256 with this install's local key",
+        "limits": "Detects modification by anyone without this install's key. Not a third-party signature, trusted timestamp or identity proof.",
+    }
+    _write_atomic(out_path, data)
+    _write_atomic(out_path.with_name(out_path.name + SIDECAR_SUFFIX), json.dumps(manifest, indent=2).encode("utf-8"))
+    return {"ok": True, "format": fmt, "path": str(out_path), "bytes": len(data), "sha256": manifest["sha256"],
+            "integrity_path": str(out_path) + SIDECAR_SUFFIX}
+
+
+def verify_export(raw_path: str) -> dict:
+    path = Path(raw_path)
+    if not path.is_absolute() or path.is_symlink() or not path.is_file():
+        raise CaseError("Choose an absolute, non-symlink exported file")
+    side = path.with_name(path.name + SIDECAR_SUFFIX)
+    try:
+        manifest = json.loads(side.read_bytes().decode("utf-8"), object_pairs_hook=unique_object)
+    except FileNotFoundError:
+        return {"ok": True, "intact": False, "reasons": ["Integrity sidecar missing"]}
+    except (ValueError, UnicodeError):
+        return {"ok": True, "intact": False, "reasons": ["Integrity sidecar unreadable"]}
+    data = path.read_bytes()
+    key = _integrity_key()
+    reasons = []
+    if not isinstance(manifest, dict):
+        return {"ok": True, "intact": False, "reasons": ["Integrity sidecar malformed"]}
+    if manifest.get("file") != path.name:
+        reasons.append("File name does not match sidecar")
+    if manifest.get("key_id") != hashlib.sha256(key).hexdigest()[:16]:
+        reasons.append("Exported by a different install key; cannot verify here")
+    if manifest.get("bytes") != len(data) or manifest.get("sha256") != hashlib.sha256(data).hexdigest():
+        reasons.append("Content hash mismatch (file modified)")
+    if not hmac.compare_digest(str(manifest.get("hmac_sha256", "")), _mac(key, data)):
+        reasons.append("HMAC mismatch (file or sidecar modified)")
+    return {"ok": True, "intact": not reasons, "reasons": reasons, "sha256": hashlib.sha256(data).hexdigest()}
+
+
+# ---------------------------------------------------------------- HTTP
+
+def _candidate(ent: dict, reasons: list) -> dict:
+    return {
+        "entity_id": ent["entity_id"],
+        "dataset": ent.get("dataset", LOCAL_DATASET),
+        "full_name": ent["full_name"],
+        "age_range": ent.get("age_range", "Unspecified"),
+        "primary_city": ent.get("primary_city", "Unspecified"),
+        # Explainable signals only; no probability or calibrated confidence is claimed.
+        "match_signals": reasons,
+        "associates_preview": [a["name"] for a in (ent.get("associates") or [])[:3]],
+        "freshness": ent.get("freshness", "Unknown"),
+        "entity": ent,
+    }
+
+
+def search_entities(query: str, mode: str) -> list:
+    hashes = suppressed_hashes()
+    scored = []
+    for ent in load_local_entities() + SAMPLE_ENTITIES:
+        if is_suppressed(ent, hashes):
+            continue
+        if not query:
+            scored.append((0, _candidate(ent, ["Indexed record (no query)"])))
+            continue
+        sc, reasons = score_entity_match(ent, query, mode)
+        if sc > 0:
+            scored.append((sc, _candidate(ent, reasons)))
+    scored.sort(key=lambda t: t[0], reverse=True)
+    return [c for _, c in scored]
+
+
+def create_app(port: int, bundle_root: Path, meta: dict) -> Flask:
     app = Flask(__name__)
+    app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024
+    bundle_root = Path(bundle_root).resolve()
     ui_dir, assets_dir = bundle_root / "ui", bundle_root / "assets"
+    store_errors = (CaseError, OSError)
+
+    @app.before_request
+    def local_only():
+        host = f"127.0.0.1:{port}"
+        if request.host != host or (request.headers.get("Origin") and request.headers["Origin"] != f"http://{host}"):
+            return jsonify({"ok": False, "error": "Invalid local request origin"}), 403
+        if request.method == "POST" and not request.is_json:
+            return jsonify({"ok": False, "error": "JSON required"}), 415
+
+    @app.after_request
+    def no_store(resp):
+        if request.path.startswith("/api/"):
+            resp.headers["Cache-Control"] = "no-store, private"
+        return resp
+
+    def fail(exc, code=409, **extra):
+        return jsonify({"ok": False, "error": str(exc), **extra}), code
 
     @app.route("/")
     def index():
@@ -398,13 +879,13 @@ def start_server(port: int, bundle_root: Path, meta: dict):
 
     @app.route("/api/health")
     def health():
-        return jsonify({
-            "ok": True,
-            "app": meta["title"],
-            "local_entities": len(load_local_entities()),
-            "sample_entities": len(SAMPLE_ENTITIES),
-            "cases": len(load_cases()),
-        })
+        try:
+            counts = {"cases": len(load_cases()), "local_entities": len(load_local_entities()),
+                      "suppressions": len(load_suppressions())}
+        except store_errors:
+            return jsonify({"ok": False, "app": meta["title"], "error": "Local store unavailable; original preserved"}), 503
+        return jsonify({"ok": True, "app": meta["title"], "mode": "local-case-evidence", "live_people_search": False,
+                        "sample_entities": len(SAMPLE_ENTITIES), **counts})
 
     @app.route("/api/platform")
     def plat():
@@ -412,159 +893,95 @@ def start_server(port: int, bundle_root: Path, meta: dict):
 
     @app.route("/api/search", methods=["POST"])
     def search():
-        b = request.get_json(force=True, silent=True) or {}
+        b = request.get_json(silent=True) or {}
         query = str(b.get("query") or "").strip()
         req_mode = str(b.get("mode") or "auto").lower()
         mode = detect_query_mode(query) if req_mode == "auto" else req_mode
-        all_entities = load_local_entities() + SAMPLE_ENTITIES
-        candidates = []
-        for ent in all_entities:
-            if not query:
-                candidates.append({
-                    "entity_id": ent["entity_id"],
-                    "dataset": ent.get("dataset", "LOCAL CASE RECORD"),
-                    "full_name": ent["full_name"],
-                    "age_range": ent.get("age_range", "Unspecified"),
-                    "primary_city": ent.get("primary_city", "Unspecified"),
-                    "confidence": 100 if ent.get("dataset") == "LOCAL CASE RECORD" else 90,
-                    "reasons": ["Indexed dossier"],
-                    "associates_preview": [a["name"] for a in (ent.get("associates") or [])[:3]],
-                    "freshness": ent.get("freshness", "Unknown"),
-                    "entity": ent,
-                })
-                continue
-            sc, reasons = score_entity_match(ent, query, mode)
-            if sc > 0:
-                candidates.append({
-                    "entity_id": ent["entity_id"],
-                    "dataset": ent.get("dataset", "LOCAL CASE RECORD"),
-                    "full_name": ent["full_name"],
-                    "age_range": ent.get("age_range", "Unspecified"),
-                    "primary_city": ent.get("primary_city", "Unspecified"),
-                    "confidence": sc,
-                    "reasons": reasons,
-                    "associates_preview": [a["name"] for a in (ent.get("associates") or [])[:3]],
-                    "freshness": ent.get("freshness", "Unknown"),
-                    "entity": ent,
-                })
-        candidates.sort(key=lambda c: c["confidence"], reverse=True)
+        try:
+            candidates = search_entities(query, mode)
+        except store_errors as exc:
+            return fail(exc, 503)
         probe = live_osint_probe(query, mode) if query else None
-        return jsonify({
-            "ok": True,
-            "query": query,
-            "detected_mode": mode,
-            "candidates": candidates,
-            "live_probe": probe,
-        })
+        return jsonify({"ok": True, "query": query, "detected_mode": mode, "candidates": candidates,
+                        "live_probe": probe, "external_people_search": False})
 
     @app.route("/api/entities", methods=["GET", "POST"])
     def entities():
-        local_list = load_local_entities()
-        if request.method == "GET":
-            return jsonify({"ok": True, "local": local_list, "samples": SAMPLE_ENTITIES})
-        b = request.get_json(force=True, silent=True) or {}
-        full_name = str(b.get("full_name") or "").strip()
-        if not full_name:
-            return jsonify({"ok": False, "error": "Subject full name is required"}), 400
-        ts = int(datetime.now(timezone.utc).timestamp() * 1000)
-        now = _now_utc()
-        ent = {
-            "entity_id": f"ENT-LOCAL-{ts % 1000000:06d}",
-            "dataset": "LOCAL CASE RECORD",
-            "full_name": full_name,
-            "aliases": [x.strip() for x in str(b.get("aliases") or "").split(",") if x.strip()],
-            "age_range": str(b.get("age_range") or "Unspecified").strip(),
-            "primary_city": str(b.get("primary_city") or "Unspecified").strip(),
-            "summary": str(b.get("summary") or "User-entered local investigation subject.").strip(),
-            "freshness": now,
-            "jurisdiction_note": "Local investigator-maintained record (Non-FCRA).",
-            "phones": [{"value": str(b["phone"]).strip(), "type": "Entered", "carrier": "Unverified", "provenance": "VERIFIED", "source": "Local Case Entry", "date": now[:10]}] if str(b.get("phone") or "").strip() else [],
-            "emails": [{"value": str(b["email"]).strip(), "provenance": "VERIFIED", "source": "Local Case Entry", "date": now[:10]}] if str(b.get("email") or "").strip() else [],
-            "addresses": [{"value": str(b["address"]).strip(), "span": "Current", "provenance": "VERIFIED", "source": "Local Case Entry", "date": now[:10]}] if str(b.get("address") or "").strip() else [],
-            "associates": [],
-            "public_records": [],
-            "digital_footprint": [{"platform": "Handle", "handle": str(b["handle"]).strip(), "url": "", "provenance": "VERIFIED", "source": "Local Case Entry", "date": now[:10]}] if str(b.get("handle") or "").strip() else [],
-            "evidence": [],
-        }
-        local_list.insert(0, ent)
-        save_local_entities(local_list)
-        return jsonify({"ok": True, "entity": ent, "local": local_list})
+        try:
+            if request.method == "GET":
+                hashes = suppressed_hashes()
+                return jsonify({"ok": True, "local": [e for e in load_local_entities() if not is_suppressed(e, hashes)],
+                                "samples": SAMPLE_ENTITIES})
+            ent = create_local_entity(request.get_json(silent=True))
+            return jsonify({"ok": True, "entity": ent}), 201
+        except store_errors as exc:
+            return fail(exc)
 
     @app.route("/api/entities/<entity_id>", methods=["DELETE"])
     def delete_entity(entity_id: str):
-        local_list = load_local_entities()
-        idx = next((i for i, e in enumerate(local_list) if e.get("entity_id") == entity_id), None)
-        if idx is None:
-            return jsonify({"ok": False, "error": "Only local case entities can be deleted"}), 404
-        local_list.pop(idx)
-        save_local_entities(local_list)
+        try:
+            delete_local_entity(entity_id)
+        except store_errors as exc:
+            return fail(exc, 404)
         return jsonify({"ok": True, "deleted": entity_id})
+
+    @app.route("/api/suppressions", methods=["GET", "POST"])
+    def suppressions():
+        try:
+            if request.method == "GET":
+                return jsonify({"ok": True, "count": len(load_suppressions())})
+            return jsonify(add_suppression(request.get_json(silent=True))), 201
+        except store_errors as exc:
+            return fail(exc)
 
     @app.route("/api/osint/probe", methods=["POST"])
     def osint_probe():
-        b = request.get_json(force=True, silent=True) or {}
+        b = request.get_json(silent=True) or {}
         q = str(b.get("query") or "").strip()
         mode = str(b.get("mode") or detect_query_mode(q))
         return jsonify({"ok": True, "probe": live_osint_probe(q, mode)})
 
     @app.route("/api/verify-evidence", methods=["POST"])
-    def vev():
-        b = request.get_json(force=True, silent=True) or {}
-        raw_path = str(b.get("path") or "").strip().strip('"')
-        if not raw_path:
-            return jsonify({"ok": False, "error": "File path is required"}), 400
-        res = platform_exclusive.verify_file_evidence(raw_path)
-        if not res.get("ok"):
-            return jsonify(res), 400
-        res["verified_at"] = _now_utc()
-        if b.get("note"):
-            res["note"] = str(b["note"]).strip()
-        target_eid = str(b.get("entity_id") or "").strip()
-        local_list = load_local_entities()
-        ent = next((e for e in local_list if e.get("entity_id") == target_eid), None)
-        if ent is not None:
-            ent.setdefault("evidence", []).insert(0, res)
-            ent["freshness"] = _now_utc()
-            save_local_entities(local_list)
-            res["attached_entity_id"] = target_eid
-        return jsonify(res)
+    def verify():
+        try:
+            receipt = attach_evidence(request.get_json(silent=True))
+        except store_errors as exc:
+            return fail(exc, persisted=False)
+        dest = {"case_id": receipt["case_id"]} if "case_id" in receipt else {"entity_id": receipt["entity_id"]}
+        return jsonify({"ok": True, "persisted": True, **dest, "receipt": receipt})
 
     @app.route("/api/dossier/export", methods=["POST"])
-    def export_dossier():
-        b = request.get_json(force=True, silent=True) or {}
-        ent = b.get("entity")
-        fmt = str(b.get("format") or "json").lower()
-        if not isinstance(ent, dict) or not ent.get("entity_id"):
-            return jsonify({"ok": False, "error": "Valid entity dossier payload required"}), 400
-        if fmt not in ("json", "csv"):
-            return jsonify({"ok": False, "error": f"Unsupported format: {fmt}"}), 400
-        stamp = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-        fname = f"{_slugify(ent['entity_id'])}_{stamp}.{fmt}"
-        out_path = _export_dir() / fname
-        content = json.dumps(ent, indent=2, ensure_ascii=False) if fmt == "json" else _export_dossier_csv(ent)
-        out_path.write_text(content, encoding="utf-8")
-        return jsonify({"ok": True, "format": fmt, "path": str(out_path), "bytes": out_path.stat().st_size})
+    def export_route():
+        try:
+            return jsonify(export_dossier(request.get_json(silent=True)))
+        except store_errors as exc:
+            return fail(exc)
 
-    # Legacy compatibility routes for /api/cases
+    @app.route("/api/dossier/verify", methods=["POST"])
+    def verify_export_route():
+        try:
+            return jsonify(verify_export(text_field(request.get_json(silent=True), "path", 8192)))
+        except store_errors as exc:
+            return fail(exc)
+
     @app.route("/api/cases", methods=["GET", "POST"])
     def cases():
-        items = load_cases()
-        if request.method == "GET":
-            return jsonify({"cases": items})
-        b = request.get_json(force=True, silent=True) or {}
-        case = {
-            "case_id": b.get("case_id") or f"CASE-{int(datetime.now().timestamp()) % 100000}",
-            "title": b.get("title") or "Untitled Case File",
-            "created": _now_utc(),
-            "summary": b.get("summary") or "",
-            "evidence": [],
-        }
-        items.insert(0, case)
-        save_cases(items)
-        return jsonify({"ok": True, "case": case, "cases": items})
+        if request.method == "POST":
+            try:
+                return jsonify({"ok": True, "case": create_case(request.get_json(silent=True))}), 201
+            except store_errors as exc:
+                return fail(exc)
+        try:
+            return jsonify({"cases": load_cases()})
+        except store_errors:
+            return jsonify({"ok": False, "error": "Cannot read cases; existing file preserved"}), 503
 
     @app.route("/api/<path:unknown>", methods=["GET", "POST", "PUT", "DELETE"])
     def api_not_found(unknown):
         return jsonify({"ok": False, "error": f"Unknown API endpoint: /api/{unknown}"}), 404
 
-    app.run(host="127.0.0.1", port=port, debug=False, use_reloader=False, threaded=True)
+    return app
+
+
+def start_server(port: int, bundle_root: Path, meta: dict):
+    create_app(port, bundle_root, meta).run(host="127.0.0.1", port=port, debug=False, use_reloader=False, threaded=True)

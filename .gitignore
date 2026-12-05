@@ -98,3 +98,11 @@ __pycache__/
 *.pyo
 *.exe
 *.app/
+
+# desktop_suite Linux/macOS build outputs
+dist_linux/
+dist_macos/
+desktop_suite/.build_linux/
+desktop_suite/.spec_linux/
+desktop_suite/.build_macos/
+desktop_suite/.spec_macos/
