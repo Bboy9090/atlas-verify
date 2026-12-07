@@ -209,7 +209,7 @@
     <div>
       <div style="font-size:19px;font-weight:800;">Bobby's Case File</div>
       <div style="font-size:12px;color:var(--muted);margin-top:2px;">Entity Correlation, OSINT Provenance &amp; Cryptographic Evidence Engine</div>
-      <div class="s-bar"><div id="sbar"></div></div>
+      <div id="splash-status" style="font-size:11px;color:var(--muted);margin-top:8px;">Connecting to local engine…</div>
     </div>
   </div>
 </div>
@@ -229,6 +229,7 @@
   </div>
   <div class="hdr-actions">
     <button class="btn ghost sm" onclick="toggleAddModal(true)">+ Add Local Subject</button>
+    <button class="btn ghost sm" onclick="toggleOptOut(true)">Opt-Out / Suppress</button>
     <button class="btn danger sm" onclick="wipeSession()">Wipe Session</button>
   </div>
 </header>
@@ -295,6 +296,7 @@
         </div>
       </div>
 
+      <div id="export-status" class="attr-row" style="display:none;gap:8px;align-items:center;margin-bottom:10px;"></div>
       <div class="dossier-tabs">
         <div class="dtab-group">
           <button class="dtab active" data-tab="1" onclick="setDossierTab(1)">1. Overview</button>
@@ -339,13 +341,29 @@
   </div>
 </div>
 
+<!-- Modal: Opt-out / suppression -->
+<div class="modal-bg" id="optout-modal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3 style="font-size:16px;color:var(--gold);">Opt-Out / Suppress a Person</h3>
+      <button class="btn ghost sm" onclick="toggleOptOut(false)">✕</button>
+    </div>
+    <p style="font-size:12px;color:var(--muted);">Matching records (local or sample) are hidden from search and blocked from evidence attachment and export. Only SHA-256 hashes of the identifiers are stored; stored records are not deleted.</p>
+    <input id="o-name" placeholder="Full name" />
+    <div class="row2">
+      <input id="o-email" placeholder="Email" />
+      <input id="o-phone" placeholder="Phone" />
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn ghost" onclick="toggleOptOut(false)">Cancel</button>
+      <button class="btn" onclick="submitOptOut()">Record Opt-Out</button>
+    </div>
+  </div>
+</div>
+
 <div class="toast" id="toast"></div>
 
 <script>
-(function(){
-  let p = 24; const b = document.getElementById('sbar');
-  const iv = setInterval(()=>{ p = Math.min(100, p+26); b.style.width = p+'%'; if(p>=100){ clearInterval(iv); setTimeout(()=>document.getElementById('splash').classList.add('hide'), 220); }}, 95);
-})();
 
 let searchMode = 'auto';
 let candidates = [];
@@ -426,6 +444,7 @@ async function runSearch(){
     body: JSON.stringify({ query, mode: searchMode })
   });
   const d = await r.json();
+  if(!r.ok || !d.ok){ toast(d.error || 'Search unavailable', true); return; }
   candidates = d.candidates || [];
   activeEntity = null;
   document.getElementById('view-dossier').style.display = 'none';
@@ -481,14 +500,14 @@ async function runSearch(){
           <div class="cand-name">${esc(c.full_name)}</div>
         </div>
         <div class="conf-box">
-          <span class="conf-score num">${c.confidence}%</span>
-          <span class="conf-lbl">Match Score</span>
+          <span class="conf-lbl">${(c.match_signals||[]).length} match signal(s)</span>
+          <span class="conf-lbl">not a probability</span>
         </div>
       </div>
       <div class="cand-meta">
         <div><b>Age / City:</b> <span class="num">${esc(c.age_range)}</span> &bull; ${esc(c.primary_city)}</div>
         <div><b>Associates:</b> ${esc((c.associates_preview||[]).join(', ') || 'None indexed')}</div>
-        <div><b>Match basis:</b> ${esc((c.reasons||[]).join(' · '))}</div>
+        <div><b>Match signals:</b> ${esc((c.match_signals||[]).join(' · '))}</div>
         <div><b>Source freshness:</b> <span class="num">${esc(c.freshness)}</span></div>
       </div>
       <div style="margin-top:auto;display:flex;justify-content:flex-end;">
@@ -530,7 +549,7 @@ function setDossierTab(num){
 }
 
 function provBadge(p){
-  return `<span class="badge ${p==='VERIFIED'?'ver':'inf'}">${esc(p || 'INFERRED')}</span>`;
+  return `<span class="badge ${p==='VERIFIED'?'ver':'inf'}">${esc(p || 'UNKNOWN')}</span>`;
 }
 
 function matchesFilter(obj, flt){
@@ -616,15 +635,17 @@ function renderDossierTab(){
           <div class="attr-actions">${provBadge(r.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(r.record_id + ' — ' + r.title)},'Citation')">Copy</button></div>
         </div>`).join('') || '<div class="attr-sub">No public/court records in this dossier.</div>'}
       </div>
-      <h3 style="font-size:12px;color:var(--gold);text-transform:uppercase;margin-bottom:8px;">Cryptographic File Evidence (Real SHA-256 + Windows Authenticode)</h3>
+      <h3 style="font-size:12px;color:var(--gold);text-transform:uppercase;margin-bottom:8px;">Local File Evidence (SHA-256 of the selected file; signature not verified)</h3>
+      ${e.dataset !== 'LOCAL CASE RECORD' ? `<div class="attr-sub" id="ev-sample-note" style="margin-bottom:10px;">SAMPLE BENCHMARK subjects are synthetic and cannot hold evidence. Open or add a local subject to attach a file.</div>` : `
+      <div class="attr-sub" style="margin-bottom:6px;">Destination: <b>${esc(e.full_name)}</b> <span class="num">(${esc(e.entity_id)})</span></div>
       <div style="display:flex;gap:8px;margin-bottom:10px;">
         <input id="ev-path-in" style="flex:1;background:#080b10;border:1px solid var(--border);color:var(--text);padding:8px 10px;border-radius:8px;font-size:12.5px;" placeholder="Full local path to verify &amp; hash (e.g. C:\\Windows\\System32\\notepad.exe)">
-        <button class="btn cyan sm" onclick="verifyEvidenceFile()">Hash SHA-256 &amp; Verify</button>
-      </div>
+        <button class="btn cyan sm" onclick="verifyEvidenceFile()">Hash &amp; Attach to This Subject</button>
+      </div>`}
       <div id="ev-live-result" class="attr-list">
         ${evs.map(ev => `<div class="attr-row">
-          <div class="attr-main"><div class="attr-val num">${esc(ev.path)}</div><div class="attr-sub num">SHA-256: ${esc(ev.sha256)} &bull; Sig: ${esc(ev.signature_status||ev.authenticode||'Unavailable')} (${esc(ev.verified_at||'')})</div></div>
-          <div class="attr-actions">${provBadge('VERIFIED')}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(ev.sha256)},'SHA-256')">Copy Hash</button></div>
+          <div class="attr-main"><div class="attr-val num">${esc(ev.path)}</div><div class="attr-sub num">SHA-256: ${esc(ev.sha256)} &bull; ${esc(ev.size_bytes)} bytes &bull; Signature: ${esc(ev.signature_status||'NOT_VERIFIED')} &bull; Acquired ${esc(ev.acquired_utc||ev.verified_at||'unknown')}</div></div>
+          <div class="attr-actions"><span class="badge inf">SHA-256 COMPUTED</span><button class="btn ghost sm" onclick="copyText(${JSON.stringify(ev.sha256)},'SHA-256')">Copy Hash</button></div>
         </div>`).join('') || '<div class="attr-sub">No local file evidence hashed into this subject yet.</div>'}
       </div>`;
   } else if(activeTab === 5){
@@ -650,27 +671,65 @@ async function probeInline(val, mode){
 
 async function verifyEvidenceFile(){
   const path = document.getElementById('ev-path-in')?.value.trim();
-  if(!path) return toast('Enter a local file path to verify', true);
+  if(!path) return toast('Enter an absolute local file path', true);
+  if(!activeEntity || activeEntity.dataset !== 'LOCAL CASE RECORD') return toast('Select a local subject first; nothing was hashed', true);
   const r = await fetch('/api/verify-evidence', {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ path, entity_id: activeEntity?.entity_id || '' })
+    body: JSON.stringify({ path, entity_id: activeEntity.entity_id })
   });
   const d = await r.json();
-  if(!r.ok || !d.ok) return toast(d.error || 'Verification failed', true);
-  activeEntity.evidence = [d, ...(activeEntity.evidence || [])];
+  if(!r.ok || !d.ok || d.persisted !== true || d.entity_id !== activeEntity.entity_id){
+    return toast(`Not saved: ${d.error || 'evidence was not persisted'}`, true);
+  }
+  activeEntity.evidence = [d.receipt, ...(activeEntity.evidence || [])];
   renderDossierTab();
-  toast(`SHA-256 verified: ${d.sha256.slice(0, 16)}…`);
+  toast(`Saved to ${d.entity_id}: SHA-256 ${d.receipt.sha256.slice(0, 16)}…`);
 }
 
 async function exportDossier(fmt){
   if(!activeEntity) return;
   const r = await fetch('/api/dossier/export', {
     method: 'POST', headers: {'Content-Type':'application/json'},
-    body: JSON.stringify({ entity: activeEntity, format: fmt })
+    body: JSON.stringify({ entity_id: activeEntity.entity_id, format: fmt })
   });
   const d = await r.json();
   if(!d.ok) return toast(d.error || 'Export failed', true);
-  toast(`Exported ${fmt.toUpperCase()} (${d.bytes} B) → ${d.path}`);
+  lastExportPath = d.path;
+  const box = document.getElementById('export-status');
+  box.style.display = 'flex';
+  box.innerHTML = `<span class="num" style="flex:1;">Exported ${esc(fmt.toUpperCase())} (${esc(d.bytes)} B) → ${esc(d.path)} &bull; SHA-256 ${esc(d.sha256.slice(0,16))}… &bull; integrity sidecar written</span>
+    <button class="btn ghost sm" onclick="verifyLastExport()">Verify Export Integrity</button>`;
+  toast(`Exported ${fmt.toUpperCase()} → ${d.path}`);
+}
+
+let lastExportPath = null;
+async function verifyLastExport(){
+  if(!lastExportPath) return;
+  const d = await (await fetch('/api/dossier/verify', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({path: lastExportPath})})).json();
+  const box = document.getElementById('export-status');
+  const msg = !d.ok ? `Verification error: ${d.error}` : d.intact ? 'INTACT — content matches HMAC sidecar (local install key; not a third-party signature)' : `TAMPER DETECTED — ${(d.reasons||[]).join('; ')}`;
+  box.insertAdjacentHTML('beforeend', `<span class="badge ${d.intact ? 'ver' : 'inf'}" id="export-verdict">${esc(msg)}</span>`);
+  toast(msg, !d.intact);
+}
+
+function toggleOptOut(show){
+  document.getElementById('optout-modal').classList.toggle('show', show);
+}
+
+async function submitOptOut(){
+  const payload = {
+    full_name: document.getElementById('o-name').value.trim(),
+    email: document.getElementById('o-email').value.trim(),
+    phone: document.getElementById('o-phone').value.trim(),
+  };
+  const r = await fetch('/api/suppressions', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const d = await r.json();
+  if(!d.ok) return toast(d.error || 'Opt-out failed', true);
+  toggleOptOut(false);
+  ['o-name','o-email','o-phone'].forEach(id => document.getElementById(id).value = '');
+  toast(`Opt-out recorded (${d.identifiers} identifier hash(es)); matching records are now hidden from search, evidence and export.`);
+  closeDossier();
+  runSearch();
 }
 
 function toggleAddModal(show){
@@ -737,6 +796,7 @@ window.addEventListener('keydown', e => {
   }
   if(e.key === 'Escape'){
     if(document.getElementById('add-modal').classList.contains('show')){ toggleAddModal(false); return; }
+    if(document.getElementById('optout-modal').classList.contains('show')){ toggleOptOut(false); return; }
     document.getElementById('q-input').value = '';
     onQueryInput();
     if(activeEntity) closeDossier();
@@ -748,6 +808,19 @@ window.addEventListener('keydown', e => {
 });
 
 (async function init(){
+  const status = document.getElementById('splash-status');
+  try {
+    const h = await fetch('/api/health');
+    const hd = await h.json();
+    if(!h.ok || !hd.ok){
+      status.textContent = `Local store unavailable: ${hd.error || h.status}. Original files preserved.`;
+      return;
+    }
+  } catch(err){
+    status.textContent = 'Local engine did not respond.';
+    return;
+  }
+  document.getElementById('splash').classList.add('hide');
   try {
     const p = await (await fetch('/api/platform')).json();
     document.getElementById('os-badge').textContent = (p.os_label || 'WINDOWS').toUpperCase() + ' EDITION';
