@@ -28,3 +28,14 @@ Local subjects can now hold typed history entries: former/maiden/other names, cu
 - Search matches former/maiden names, reported relatives and employers and says which signal matched. CSV exports include the new sections with status and reported dates.
 - Nothing is collected automatically. No external lookup, scraping, broker or social-network query is made, and no records are linked or merged between subjects.
 - Also fixed: inline button handlers (Copy, Pivot Search, recent searches, Remove) put a raw JSON string inside a double-quoted `onclick` attribute, which broke the button. They now pass HTML-escaped arguments.
+
+## 2026-12-25 timeline and authorized import
+**Timeline** (`GET /api/entities/<id>/timeline`, dossier tab 7): every dated history entry and every evidence acquisition, in date order, with its source. Entries without dates are listed separately. Evidence events are labelled as acquisition time, not the time the file's content describes.
+- Review flags are raised only for definite conflicts: more than one address marked current, or two address periods that overlap under every reading of partial dates. For example, "2008–2012" followed by "from 2012-03" could be consecutive, so it is not flagged.
+- A former entry with no end date is not given an assumed interval. Flags are prompts for review, not findings.
+
+**Authorized CSV import** (`POST /api/entities/<id>/import`, "Import CSV" in the dossier): every import needs a basis (subject consent, own records or lawful case) and a basis reference.
+- The file must be an absolute, non-symlink, UTF-8 `.csv` of at most 1 MiB and 500 rows, with known columns only.
+- Preview validates each row with the same rules as manual entry and changes nothing. Import is all-or-nothing, and it is refused if the file's SHA-256 differs from the one previewed.
+- Each imported entry's source names the file, its hash, the row and the basis. The subject keeps an `imports` receipt. Opt-outs and the SAMPLE/unknown-subject rules apply as for manual entry.
+- The file is read locally only; nothing is fetched.

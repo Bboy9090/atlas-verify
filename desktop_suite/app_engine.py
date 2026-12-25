@@ -10,6 +10,7 @@ Integrity rules (ZIES v1.0):
 """
 from __future__ import annotations
 
+import calendar as _calendar
 import csv
 import hashlib
 import hmac
@@ -539,6 +540,192 @@ def delete_entity_record(entity_id: str, record_id: str) -> None:
                 return
         raise CaseError("Unknown record")
     _mutate(_entities_db(), load_local_entities, drop)
+
+
+# ---------------------------------------------------------------- timeline
+
+_DATED_SECTIONS = {
+    "former_names": ("Name", lambda r: f"{r.get('name', '')} ({r.get('kind', '')})"),
+    "phones": ("Phone", lambda r: r.get("value", "")),
+    "emails": ("Email", lambda r: r.get("value", "")),
+    "addresses": ("Address", lambda r: r.get("value", "")),
+    "employment": ("Employment", lambda r: " — ".join(x for x in (r.get("title", ""), r.get("employer", "")) if x)),
+}
+
+
+def _bounds(value: str) -> tuple[str, str]:
+    """Earliest and latest full dates a partial YYYY[-MM[-DD]] value can stand for."""
+    if len(value) == 10:
+        return value, value
+    if len(value) == 7:
+        y, m = int(value[:4]), int(value[5:7])
+        return f"{value}-01", f"{value}-{_calendar.monthrange(y, m)[1]:02d}"
+    return f"{value}-01-01", f"{value}-12-31"
+
+
+def _period(rec: dict, today: str):
+    """(start_earliest, start_latest, end_earliest, end_latest) or None when no start was reported."""
+    start = rec.get("reported_from") or ""
+    if not start:
+        return None
+    s_lo, s_hi = _bounds(start)
+    end = rec.get("reported_to") or ""
+    if end:
+        e_lo, e_hi = _bounds(end)
+    elif rec.get("status") == "current":
+        e_lo = e_hi = today
+    else:
+        return None  # former entry with unknown end: no defensible interval
+    return s_lo, s_hi, e_lo, e_hi
+
+
+def build_timeline(ent: dict) -> dict:
+    """Chronological view of reported dates and evidence acquisition times.
+
+    Review flags are only raised for conflicts that hold for every reading of partial dates;
+    they are prompts for the investigator, not findings.
+    """
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    events, undated, flags = [], [], []
+    for section, (label, describe) in _DATED_SECTIONS.items():
+        for rec in ent.get(section) or []:
+            if not isinstance(rec, dict):
+                continue
+            item = {"section": section, "label": label, "text": describe(rec), "status": rec.get("status", ""),
+                    "from": rec.get("reported_from", ""), "to": rec.get("reported_to", ""),
+                    "source": rec.get("source", ""), "provenance": rec.get("provenance", ""),
+                    "record_id": rec.get("record_id", ""), "basis": "reported"}
+            (events if item["from"] or item["to"] else undated).append(item)
+    for ev in ent.get("evidence") or []:
+        events.append({"section": "evidence", "label": "Evidence acquired", "text": ev.get("name", ""),
+                       "status": "", "from": (ev.get("acquired_utc") or "")[:10], "to": "",
+                       "source": f"SHA-256 {ev.get('sha256', '')[:16]}…", "provenance": "SHA-256 COMPUTED",
+                       "record_id": ev.get("evidence_id", ""), "basis": "acquisition time (not when the file's content happened)"})
+    events.sort(key=lambda e: (e["from"] or e["to"], e["section"]))
+
+    current_addresses = [r for r in ent.get("addresses") or [] if isinstance(r, dict) and r.get("status") == "current"]
+    if len(current_addresses) > 1:
+        flags.append({"kind": "multiple_current_addresses", "records": [r.get("record_id", "") for r in current_addresses],
+                      "message": f"{len(current_addresses)} addresses are marked current; review which is current."})
+    dated = [(r, _period(r, today)) for r in ent.get("addresses") or [] if isinstance(r, dict)]
+    dated = [(r, p) for r, p in dated if p]
+    for i in range(len(dated)):
+        for j in range(i + 1, len(dated)):
+            (a, pa), (b, pb) = dated[i], dated[j]
+            if max(pa[1], pb[1]) < min(pa[2], pb[2]):
+                flags.append({"kind": "overlapping_address_periods",
+                              "records": [a.get("record_id", ""), b.get("record_id", "")],
+                              "message": f"Reported periods for '{a.get('value', '')}' and '{b.get('value', '')}' overlap under every reading of the dates."})
+    return {"ok": True, "entity_id": ent.get("entity_id"), "events": events, "undated": undated, "review_flags": flags,
+            "note": "Dates are as reported by the investigator or source, not verified."}
+
+
+# ---------------------------------------------------------------- authorized CSV import
+
+IMPORT_BASES = ("subject consent", "own records", "lawful case")
+IMPORT_MAX_BYTES = 1024 * 1024
+IMPORT_MAX_ROWS = 500
+IMPORT_COLUMNS = {"section", "name", "kind", "value", "type", "status", "from", "to", "relationship",
+                  "employer", "title", "platform", "handle", "url", "note", "source"}
+
+
+def _read_small_regular_file(raw_path: str, limit: int) -> tuple[Path, bytes]:
+    path = Path(raw_path)
+    if not path.is_absolute() or path.is_symlink():
+        raise CaseError("Choose an absolute, non-symlink local file")
+    st = path.stat()
+    if not stat.S_ISREG(st.st_mode):
+        raise CaseError("Regular files only")
+    if st.st_size > limit:
+        raise CaseError(f"File larger than {limit} bytes")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        data = stream.read(limit + 1)
+    if len(data) > limit:
+        raise CaseError(f"File larger than {limit} bytes")
+    return path, data
+
+
+def plan_import(entity_id: str, body) -> dict:
+    """Parse and validate a CSV of history records without changing anything."""
+    if not isinstance(body, dict):
+        raise CaseError("JSON object required")
+    basis = text_field(body, "basis", 40).strip().lower()
+    if basis not in IMPORT_BASES:
+        raise CaseError(f"Invalid basis: choose one of {', '.join(IMPORT_BASES)}")
+    reference = text_field(body, "basis_reference", 300).strip()
+    path, data = _read_small_regular_file(text_field(body, "path", 8192), IMPORT_MAX_BYTES)
+    if path.suffix.lower() != ".csv":
+        raise CaseError("Only .csv files can be imported")
+    try:
+        text = data.decode("utf-8-sig")
+    except UnicodeError as exc:
+        raise CaseError("CSV must be UTF-8") from exc
+    digest = hashlib.sha256(data).hexdigest()
+    reader = csv.DictReader(io.StringIO(text, newline=""))
+    header = [h.strip().lower() for h in (reader.fieldnames or [])]
+    if "section" not in header:
+        raise CaseError("CSV header must include a 'section' column")
+    unknown = sorted(set(header) - IMPORT_COLUMNS)
+    if unknown:
+        raise CaseError(f"Unknown CSV columns: {', '.join(unknown)}")
+    if len(set(header)) != len(header):
+        raise CaseError("Duplicate CSV columns")
+    reader.fieldnames = header
+    ent = selected_entity(load_local_entities(), entity_id)
+    hashes = suppressed_hashes()
+    if is_suppressed(ent, hashes):
+        raise CaseError("Subject is suppressed (opt-out); not changed")
+    import_id = "IMP-" + uuid4().hex
+    rows = []
+    for n, raw in enumerate(reader, start=2):
+        if n - 1 > IMPORT_MAX_ROWS:
+            raise CaseError(f"More than {IMPORT_MAX_ROWS} rows")
+        if None in raw:
+            rows.append({"row": n, "ok": False, "error": "More fields than header columns"})
+            continue
+        fields = {k: (v or "").strip() for k, v in raw.items()}
+        if not any(fields.values()):
+            continue
+        row_source = fields.pop("source", "")
+        fields["source"] = (f"Import {path.name} (sha256 {digest[:16]}…) row {n}; basis: {basis} — {reference}"
+                            + (f"; row source: {row_source}" if row_source else ""))[:500]
+        section = fields.pop("section", "")
+        try:
+            rec = build_record(section, fields)
+            if {_hash_key(k) for k in _record_identifier_keys(section, rec)} & hashes:
+                raise CaseError("matches an opt-out/suppression entry")
+            rec["import_id"] = import_id
+            rows.append({"row": n, "ok": True, "section": section, "record": rec})
+        except CaseError as exc:
+            rows.append({"row": n, "ok": False, "section": section, "error": str(exc)})
+    if not rows:
+        raise CaseError("CSV has no data rows")
+    return {"ok": True, "entity_id": entity_id, "file": path.name, "sha256": digest, "basis": basis,
+            "basis_reference": reference, "import_id": import_id, "rows": rows,
+            "valid": sum(r["ok"] for r in rows), "invalid": sum(not r["ok"] for r in rows)}
+
+
+def commit_import(entity_id: str, body) -> dict:
+    """Import every row or none; the file must still hash to what the caller previewed."""
+    expected = text_field(body, "expected_sha256", 64).strip().lower()
+    plan = plan_import(entity_id, body)
+    if plan["sha256"] != expected:
+        raise CaseError("File changed since preview; preview again before importing")
+    if plan["invalid"]:
+        raise CaseError(f"{plan['invalid']} row(s) invalid; nothing imported")
+    receipt = {"import_id": plan["import_id"], "file": plan["file"], "sha256": plan["sha256"],
+               "rows": plan["valid"], "basis": plan["basis"], "basis_reference": plan["basis_reference"],
+               "imported_utc": _iso_now()}
+    def add(rows):
+        ent = selected_entity(rows, entity_id)
+        if is_suppressed(ent):
+            raise CaseError("Subject is suppressed (opt-out); not changed")
+        for row in reversed(plan["rows"]):
+            ent.setdefault(row["section"], []).insert(0, row["record"])
+        ent.setdefault("imports", []).insert(0, receipt)
+        return receipt
+    return {"ok": True, "imported": _mutate(_entities_db(), load_local_entities, add)}
 
 
 def file_receipt(raw_path):
@@ -1092,6 +1279,27 @@ def create_app(port: int, bundle_root: Path, meta: dict) -> Flask:
         except store_errors as exc:
             return fail(exc, 404)
         return jsonify({"ok": True, "deleted": record_id})
+
+    @app.route("/api/entities/<entity_id>/timeline")
+    def timeline(entity_id: str):
+        try:
+            hashes = suppressed_hashes()
+            ent = find_entity(entity_id)
+            if is_suppressed(ent, hashes):
+                raise CaseError("Subject is suppressed (opt-out)")
+            return jsonify(build_timeline(ent))
+        except store_errors as exc:
+            return fail(exc, 404)
+
+    @app.route("/api/entities/<entity_id>/import", methods=["POST"])
+    def import_route(entity_id: str):
+        try:
+            body = request.get_json(silent=True)
+            if isinstance(body, dict) and body.get("commit") is True:
+                return jsonify(commit_import(entity_id, body)), 201
+            return jsonify(plan_import(entity_id, body))
+        except store_errors as exc:
+            return fail(exc)
 
     @app.route("/api/suppressions", methods=["GET", "POST"])
     def suppressions():
