@@ -39,3 +39,15 @@ Local subjects can now hold typed history entries: former/maiden/other names, cu
 - Preview validates each row with the same rules as manual entry and changes nothing. Import is all-or-nothing, and it is refused if the file's SHA-256 differs from the one previewed.
 - Each imported entry's source names the file, its hash, the row and the basis. The subject keeps an `imports` receipt. Opt-outs and the SAMPLE/unknown-subject rules apply as for manual entry.
 - The file is read locally only; nothing is fetched.
+
+## 2026-12-25 corrections and audit log
+**Corrections** (`POST /api/entities/<id>/records/<record_id>/correct`, "Correct" on each entry of a local subject): the new values go through the same validation and opt-out checks as a new entry, and a reason is required. The entry keeps its record id and original recorded time. The previous values, the time they were replaced and the reason are kept in the entry's `history`, newest first. A correction that changes nothing is refused.
+- Entries typed in when a subject is created now get record ids, so they can be corrected or removed. Entries created before this change have none and stay as they are.
+
+**Audit log** (`GET /api/entities/<id>/audit`, dossier tab 8): each local subject has an append-only log of subject_created, record_added, record_corrected, record_removed, import_committed, evidence_attached and exported events.
+- Each entry is chained to the previous one with an HMAC-SHA256 under this install's integrity key, so an edited, removed, inserted or reordered entry is detected.
+- Entries hold metadata only (section, record id, changed field names, file name and hash), never entry values.
+- Removing an entry deletes it and its correction history; the log keeps only that a removal happened.
+- Limits: the log covers only events since it existed. Anyone with read access to the key file can forge it. It is not a third-party signature or trusted timestamp.
+
+**Opt-out and retained data:** values in correction history that match an opt-out (names, phones, emails) are dropped from search results, listings and exports. They are kept in the store, not deleted.

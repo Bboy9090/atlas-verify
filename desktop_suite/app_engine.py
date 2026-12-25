@@ -346,13 +346,23 @@ def is_suppressed(ent: dict, hashes: set | None = None) -> bool:
 
 
 def redact_third_parties(ent: dict, hashes: set) -> dict:
-    """Return a copy without relatives/associates whose own name is on the opt-out list."""
+    """Return a copy without opted-out relatives/associates, and without correction-history
+    values (names, phones, emails) that are on the opt-out list."""
     def visible(row):
         return not ({_hash_key(k) for k in _identifier_keys(full_name=row.get("name", ""))} & hashes)
+    def history_visible(section, values):
+        keys = _record_identifier_keys(section, values) if section in RECORD_SECTIONS else set()
+        return not ({_hash_key(k) for k in keys} & hashes)
     out = dict(ent)
     for key in ("relatives", "associates"):
         if out.get(key):
             out[key] = [r for r in out[key] if visible(r)]
+    for section in ("former_names", "phones", "emails", "relatives"):
+        if out.get(section):
+            out[section] = [dict(r, history=[h for h in r["history"]
+                                             if history_visible(section, h.get("values") or {})])
+                            if isinstance(r, dict) and r.get("history") else r
+                            for r in out[section]]
     return out
 
 
@@ -387,6 +397,53 @@ def create_case(body):
     return mutate(add)
 
 
+# ---------------------------------------------------------------- per-subject audit log
+
+AUDIT_ACTIONS = ("subject_created", "record_added", "record_corrected", "record_removed",
+                 "import_committed", "evidence_attached", "exported")
+
+
+def _audit_mac(key: bytes, entry: dict) -> str:
+    body = {k: v for k, v in entry.items() if k != "mac"}
+    return _mac(key, json.dumps(body, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+
+
+def append_audit(ent: dict, key: bytes, action: str, *, section: str = "", record_id: str = "", detail: str = "") -> dict:
+    """Append one chained entry. Details hold metadata only, never removed or replaced values."""
+    if action not in AUDIT_ACTIONS:
+        raise CaseError("Unknown audit action")
+    log = ent.setdefault("audit_log", [])
+    prev = log[-1]["mac"] if log else ""
+    entry = {"seq": len(log) + 1, "utc": _iso_now(), "action": action, "section": section,
+             "record_id": record_id, "detail": detail[:300], "prev": prev}
+    entry["mac"] = _audit_mac(key, entry)
+    log.append(entry)
+    return entry
+
+
+def verify_audit(ent: dict) -> dict:
+    """Recompute the chain with this install's key. Detects edited, reordered, inserted or removed
+    entries by anyone without the key; it cannot show events that were never logged."""
+    key = _integrity_key()
+    log = ent.get("audit_log") or []
+    problems, prev = [], ""
+    for i, entry in enumerate(log, start=1):
+        if not isinstance(entry, dict):
+            problems.append(f"entry {i}: malformed")
+            break
+        if entry.get("seq") != i:
+            problems.append(f"entry {i}: sequence number {entry.get('seq')!r}")
+        if entry.get("prev") != prev:
+            problems.append(f"entry {i}: does not follow the previous entry")
+        if not hmac.compare_digest(str(entry.get("mac", "")), _audit_mac(key, entry)):
+            problems.append(f"entry {i}: MAC mismatch (edited or written by another install)")
+        prev = entry.get("mac", "")
+    return {"ok": True, "entity_id": ent.get("entity_id"), "entries": len(log), "intact": not problems,
+            "problems": problems,
+            "coverage": ("Logged from " + log[0]["utc"] if log and isinstance(log[0], dict) and log[0].get("utc")
+                         else "No logged events") + "; changes made before logging existed are not covered."}
+
+
 def create_local_entity(body) -> dict:
     full_name = text_field(body, "full_name", 500).strip()
     fields = {k: text_field(body, k, 2000, optional=True).strip()
@@ -394,7 +451,8 @@ def create_local_entity(body) -> dict:
     now = _iso_now()
     day = now[:10]
     def entered(extra):
-        return {**extra, "provenance": ENTERED_PROVENANCE, "source": "Local case entry (not independently verified)", "date": day}
+        return {**extra, "record_id": "REC-" + uuid4().hex, "provenance": ENTERED_PROVENANCE,
+                "source": "Local case entry (not independently verified)", "recorded_utc": now, "date": day}
     ent = {
         "entity_id": "ENT-LOCAL-" + uuid4().hex,
         "dataset": LOCAL_DATASET,
@@ -416,6 +474,8 @@ def create_local_entity(body) -> dict:
     }
     if is_suppressed(ent):
         raise CaseError("Subject matches an opt-out/suppression entry; not stored")
+    key = _integrity_key()
+    append_audit(ent, key, "subject_created")
     def add(rows):
         rows.insert(0, ent)
         return ent
@@ -463,11 +523,11 @@ def _reported_date(body, key):
 
 def _record_identifier_keys(section: str, rec: dict) -> set:
     if section in ("former_names", "relatives"):
-        return _identifier_keys(full_name=rec["name"])
+        return _identifier_keys(full_name=rec.get("name", ""))
     if section == "phones":
-        return _identifier_keys(phones=[rec["value"]])
+        return _identifier_keys(phones=[rec.get("value", "")])
     if section == "emails":
-        return _identifier_keys(emails=[rec["value"]])
+        return _identifier_keys(emails=[rec.get("value", "")])
     return set()
 
 
@@ -520,26 +580,72 @@ def add_entity_record(entity_id: str, body) -> dict:
     hashes = suppressed_hashes()
     if {_hash_key(k) for k in _record_identifier_keys(section, rec)} & hashes:
         raise CaseError("Entry matches an opt-out/suppression entry; not stored")
+    key = _integrity_key()
     def add(rows):
         ent = selected_entity(rows, entity_id)
         if is_suppressed(ent, hashes):
             raise CaseError("Subject is suppressed (opt-out); not changed")
         ent.setdefault(section, []).insert(0, rec)
+        append_audit(ent, key, "record_added", section=section, record_id=rec["record_id"])
         return rec
     return _mutate(_entities_db(), load_local_entities, add)
 
 
+def _find_record(ent: dict, record_id: str):
+    for section in RECORD_SECTIONS:
+        for rec in ent.get(section) or []:
+            if isinstance(rec, dict) and rec.get("record_id") == record_id:
+                return section, rec
+    raise CaseError("Unknown record")
+
+
 def delete_entity_record(entity_id: str, record_id: str) -> None:
+    """Remove an entry and its correction history. The audit log keeps only that it was removed."""
+    key = _integrity_key()
     def drop(rows):
         ent = selected_entity(rows, entity_id)
-        for section in RECORD_SECTIONS:
-            items = ent.get(section) or []
-            hits = [r for r in items if isinstance(r, dict) and r.get("record_id") == record_id]
-            if hits:
-                items.remove(hits[0])
-                return
-        raise CaseError("Unknown record")
+        section, rec = _find_record(ent, record_id)
+        ent[section].remove(rec)
+        append_audit(ent, key, "record_removed", section=section, record_id=record_id)
     _mutate(_entities_db(), load_local_entities, drop)
+
+
+_KEPT_ON_CORRECTION = ("record_id", "recorded_utc", "import_id")
+_NOT_COMPARED = {"record_id", "recorded_utc", "import_id", "history", "corrected_utc", "date", "provenance"}
+
+
+def correct_entity_record(entity_id: str, record_id: str, body) -> dict:
+    """Replace an entry's values, keeping the previous values, time and reason in its history."""
+    if not isinstance(body, dict):
+        raise CaseError("JSON object required")
+    reason = text_field(body, "reason", 500).strip()
+    hashes = suppressed_hashes()
+    key = _integrity_key()
+    def change(rows):
+        ent = selected_entity(rows, entity_id)
+        if is_suppressed(ent, hashes):
+            raise CaseError("Subject is suppressed (opt-out); not changed")
+        section, old = _find_record(ent, record_id)
+        new = build_record(section, body)
+        if {_hash_key(k) for k in _record_identifier_keys(section, new)} & hashes:
+            raise CaseError("Corrected entry matches an opt-out/suppression entry; not changed")
+        changed = sorted(k for k in set(old) | set(new)
+                         if k not in _NOT_COMPARED and old.get(k, "") != new.get(k, ""))
+        if not changed:
+            raise CaseError("Nothing changed")
+        previous = {k: v for k, v in old.items() if k != "history"}
+        history = [{"values": previous, "superseded_utc": _iso_now(), "reason": reason}] + list(old.get("history") or [])
+        for k in _KEPT_ON_CORRECTION:
+            if k in old:
+                new[k] = old[k]
+        new["corrected_utc"] = history[0]["superseded_utc"]
+        new["history"] = history
+        old.clear()
+        old.update(new)
+        append_audit(ent, key, "record_corrected", section=section, record_id=record_id,
+                     detail="fields: " + ", ".join(changed))
+        return dict(old)
+    return _mutate(_entities_db(), load_local_entities, change)
 
 
 # ---------------------------------------------------------------- timeline
@@ -714,6 +820,7 @@ def commit_import(entity_id: str, body) -> dict:
         raise CaseError("File changed since preview; preview again before importing")
     if plan["invalid"]:
         raise CaseError(f"{plan['invalid']} row(s) invalid; nothing imported")
+    key = _integrity_key()
     receipt = {"import_id": plan["import_id"], "file": plan["file"], "sha256": plan["sha256"],
                "rows": plan["valid"], "basis": plan["basis"], "basis_reference": plan["basis_reference"],
                "imported_utc": _iso_now()}
@@ -724,6 +831,8 @@ def commit_import(entity_id: str, body) -> dict:
         for row in reversed(plan["rows"]):
             ent.setdefault(row["section"], []).insert(0, row["record"])
         ent.setdefault("imports", []).insert(0, receipt)
+        append_audit(ent, key, "import_committed", record_id=receipt["import_id"],
+                     detail=f"{receipt['file']} sha256 {receipt['sha256'][:16]} rows {receipt['rows']} basis {receipt['basis']}")
         return receipt
     return {"ok": True, "imported": _mutate(_entities_db(), load_local_entities, add)}
 
@@ -792,10 +901,13 @@ def attach_evidence(body):
         raise CaseError("Subject is suppressed (opt-out); evidence not acquired")
     receipt = file_receipt(path)
     receipt["entity_id"] = entity_id
+    key = _integrity_key()
     def add_entity(rows):
         ent = selected_entity(rows, entity_id)
         ent.setdefault("evidence", []).insert(0, receipt)
         ent["last_evidence_acquired_utc"] = receipt["acquired_utc"]
+        append_audit(ent, key, "evidence_attached", section="evidence", record_id=receipt["evidence_id"],
+                     detail=f"sha256 {receipt['sha256'][:16]}")
         return receipt
     return _mutate(_entities_db(), load_local_entities, add_entity)
 
@@ -1119,6 +1231,11 @@ def export_dossier(body) -> dict:
     }
     _write_atomic(out_path, data)
     _write_atomic(out_path.with_name(out_path.name + SIDECAR_SUFFIX), json.dumps(manifest, indent=2).encode("utf-8"))
+    if ent.get("dataset") == LOCAL_DATASET:
+        def log_export(rows):
+            append_audit(selected_entity(rows, entity_id), key, "exported",
+                         detail=f"{fmt} {out_path.name} sha256 {manifest['sha256'][:16]}")
+        _mutate(_entities_db(), load_local_entities, log_export)
     return {"ok": True, "format": fmt, "path": str(out_path), "bytes": len(data), "sha256": manifest["sha256"],
             "integrity_path": str(out_path) + SIDECAR_SUFFIX}
 
@@ -1271,6 +1388,23 @@ def create_app(port: int, bundle_root: Path, meta: dict) -> Flask:
             return jsonify({"ok": True, "record": add_entity_record(entity_id, request.get_json(silent=True))}), 201
         except store_errors as exc:
             return fail(exc)
+
+    @app.route("/api/entities/<entity_id>/records/<record_id>/correct", methods=["POST"])
+    def correct_record(entity_id: str, record_id: str):
+        try:
+            return jsonify({"ok": True, "record": correct_entity_record(entity_id, record_id, request.get_json(silent=True))})
+        except store_errors as exc:
+            return fail(exc)
+
+    @app.route("/api/entities/<entity_id>/audit")
+    def audit_route(entity_id: str):
+        try:
+            ent = selected_entity(load_local_entities(), entity_id)
+            if is_suppressed(ent):
+                raise CaseError("Subject is suppressed (opt-out)")
+            return jsonify({**verify_audit(ent), "log": ent.get("audit_log") or []})
+        except store_errors as exc:
+            return fail(exc, 404)
 
     @app.route("/api/entities/<entity_id>/records/<record_id>", methods=["DELETE"])
     def delete_record(entity_id: str, record_id: str):
