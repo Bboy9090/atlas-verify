@@ -261,7 +261,7 @@
         <button class="sample-chip" onclick="quickQuery('m.chen@meridian-arch.example')">m.chen@meridian-arch.example</button>
         <button class="sample-chip" onclick="quickQuery('@evance_dev')">@evance_dev</button>
         <button class="sample-chip" onclick="quickQuery('418 Mercer St')">418 Mercer St</button>
-        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-7</span> dossier tabs</span>
+        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-8</span> dossier tabs</span>
       </div>
       <div class="quick-bar" id="recent-bar" style="display:none;"></div>
     </section>
@@ -309,6 +309,7 @@
           <button class="dtab" data-tab="5" onclick="setDossierTab(5)">5. Digital / Social Footprint</button>
           <button class="dtab" data-tab="6" onclick="setDossierTab(6)">6. Names &amp; Work History</button>
           <button class="dtab" data-tab="7" onclick="setDossierTab(7)">7. Timeline</button>
+          <button class="dtab" data-tab="8" id="dtab-audit" onclick="setDossierTab(8)">8. Audit</button>
         </div>
         <input class="filter-input" id="field-filter" placeholder="Filter dossier fields..." oninput="renderDossierTab()" />
       </div>
@@ -350,7 +351,7 @@
 <div class="modal-bg" id="record-modal">
   <div class="modal">
     <div style="display:flex;justify-content:space-between;align-items:center;">
-      <h3 style="font-size:16px;color:var(--gold);">Add Record to Local Subject</h3>
+      <h3 style="font-size:16px;color:var(--gold);" id="r-title">Add Record to Local Subject</h3>
       <button class="btn ghost sm" onclick="toggleRecordModal(false)">✕</button>
     </div>
     <p style="font-size:12px;color:var(--muted);">Enter only information you are authorized to hold (consent, your own records, or a lawful case). Entries are labelled INVESTIGATOR-ENTERED, keep their source, and are not verified or linked to anyone automatically. Opt-outs block matching names, phones and emails.</p>
@@ -366,6 +367,7 @@
     <div id="r-fields" class="row2"></div>
     <input id="r-source" placeholder="Source of this information * (e.g. subject-provided, case document #)" />
     <input id="r-note" placeholder="Note (optional)" />
+    <input id="r-reason" placeholder="Reason for correction * (kept with the previous values)" style="display:none;" />
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
       <button class="btn ghost" onclick="toggleRecordModal(false)">Cancel</button>
       <button class="btn" onclick="submitRecord()">Save Record</button>
@@ -625,12 +627,13 @@ function histSub(r){
   if(r.reported_from || r.reported_to) parts.push(`Reported <span class="num">${esc(r.reported_from||'?')} → ${esc(r.reported_to|| (r.status==='current'?'present':'?'))}</span>`);
   parts.push(`Source: ${esc(r.source)} (<span class="num">${esc(r.date)}</span>)`);
   if(r.note) parts.push(`Note: ${esc(r.note)}`);
+  if(r.history && r.history.length) parts.push(`<span class="badge inf">CORRECTED ×${r.history.length}</span> latest reason: ${esc(r.history[0].reason)}`);
   return parts.join(' &bull; ');
 }
 
 function recDel(r){
   if(!activeEntity || activeEntity.dataset !== 'LOCAL CASE RECORD' || !r.record_id) return '';
-  return `<button class="btn ghost sm" onclick="deleteRecord(${jsArg(r.record_id)})">Remove</button>`;
+  return `<button class="btn ghost sm" onclick="openCorrection(${jsArg(r.record_id)})">Correct</button><button class="btn ghost sm" onclick="deleteRecord(${jsArg(r.record_id)})">Remove</button>`;
 }
 
 function renderDossierTab(){
@@ -743,6 +746,21 @@ function renderDossierTab(){
           <div class="attr-actions">${provBadge(df.provenance)}<button class="btn ghost sm" onclick="copyText(${jsArg(df.handle)},'Handle')">Copy</button>${recDel(df)}</div>
         </div>`).join('') || '<div class="attr-sub">No matching handles or domains.</div>'}
       </div>`;
+  } else if(activeTab === 8){
+    if(e.dataset !== 'LOCAL CASE RECORD'){ body.innerHTML = '<div class="attr-sub" id="audit-sample-note">SAMPLE BENCHMARK subjects are synthetic and have no audit log.</div>'; return; }
+    body.innerHTML = '<div class="attr-sub">Verifying audit log…</div>';
+    const forId = e.entity_id;
+    fetch(`/api/entities/${encodeURIComponent(forId)}/audit`).then(r => r.json()).then(a => {
+      if(activeTab !== 8 || activeEntity?.entity_id !== forId) return;
+      if(!a.ok){ body.innerHTML = `<div class="attr-sub">Audit log unavailable: ${esc(a.error)}</div>`; return; }
+      const corrected = Object.keys(RECORD_FIELDS).flatMap(sec => (e[sec]||[]).filter(r => r && r.history && r.history.length).map(r => [sec, r]));
+      body.innerHTML = `
+        <div class="attr-row" id="audit-status" style="margin-bottom:12px;"><div class="attr-main"><div class="attr-val">${a.intact ? 'Chain verifies' : 'CHAIN BROKEN'} — ${a.entries} entries</div><div class="attr-sub">${esc(a.coverage)} HMAC with this install's key: detects edits by anyone without the key; not a third-party signature.${a.problems.length ? ' Problems: ' + esc(a.problems.join('; ')) : ''}</div></div><span class="badge ${a.intact ? 'ver' : 'inf'}">${a.intact ? 'INTACT' : 'TAMPER DETECTED'}</span></div>
+        <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Log (${a.log.length})</h3>
+        <div class="attr-list" style="margin-bottom:14px;" id="audit-log">${a.log.map(x => `<div class="attr-row"><div class="attr-main"><div class="attr-val"><span class="num">#${esc(x.seq)} ${esc(x.utc)}</span> &nbsp; ${esc(x.action)}${x.section ? ' · ' + esc(x.section) : ''}</div><div class="attr-sub">${esc(x.detail || '')}${x.record_id ? ' <span class="num">' + esc(x.record_id) + '</span>' : ''}</div></div></div>`).join('') || '<div class="attr-sub">No logged events.</div>'}</div>
+        <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Correction History (${corrected.length})</h3>
+        <div class="attr-list" id="audit-corrections">${corrected.map(([sec, r]) => r.history.map(h => `<div class="attr-row"><div class="attr-main"><div class="attr-val">${esc(sec)}: ${esc(h.values.value || h.values.name || h.values.employer || h.values.handle || '')} <span style="font-weight:400;color:var(--muted);">(replaced ${esc(h.superseded_utc)})</span></div><div class="attr-sub">Reason: ${esc(h.reason)} &bull; Previous source: ${esc(h.values.source || '')}</div></div></div>`).join('')).join('') || '<div class="attr-sub">No corrections.</div>'}</div>`;
+    }).catch(() => { body.innerHTML = '<div class="attr-sub">Audit log unavailable: local engine did not respond.</div>'; });
   } else if(activeTab === 7){
     body.innerHTML = '<div class="attr-sub">Loading timeline…</div>';
     const forId = e.entity_id;
@@ -906,9 +924,36 @@ function renderRecordFields(){
     : `<input id="r-f-${k}" data-key="${k}" class="r-field" placeholder="${esc(label)}" />`).join('');
 }
 
-function toggleRecordModal(show){
+let correctingId = null;
+function toggleRecordModal(show, keepCorrection){
+  if(!keepCorrection) correctingId = null;
   document.getElementById('record-modal').classList.toggle('show', show);
-  if(show){ renderRecordFields(); }
+  document.getElementById('r-title').textContent = correctingId ? 'Correct Record' : 'Add Record to Local Subject';
+  document.getElementById('r-section').disabled = !!correctingId;
+  document.getElementById('r-reason').style.display = correctingId ? '' : 'none';
+  if(show && !correctingId){ renderRecordFields(); }
+}
+
+function findRecord(recordId){
+  for(const section of Object.keys(RECORD_FIELDS)){
+    const rec = (activeEntity?.[section] || []).find(x => x && x.record_id === recordId);
+    if(rec) return [section, rec];
+  }
+  return [null, null];
+}
+
+function openCorrection(recordId){
+  const [section, rec] = findRecord(recordId);
+  if(!rec) return toast('Record not found; refresh and try again', true);
+  correctingId = recordId;
+  document.getElementById('r-section').value = section;
+  renderRecordFields();
+  const map = {from: 'reported_from', to: 'reported_to'};
+  document.querySelectorAll('#r-fields .r-field').forEach(el => { el.value = rec[map[el.dataset.key] || el.dataset.key] || ''; });
+  document.getElementById('r-source').value = rec.source || '';
+  document.getElementById('r-note').value = rec.note || '';
+  document.getElementById('r-reason').value = '';
+  toggleRecordModal(true, true);
 }
 
 async function refreshActive(){
@@ -923,13 +968,17 @@ async function submitRecord(){
                     source: document.getElementById('r-source').value.trim(),
                     note: document.getElementById('r-note').value.trim() };
   document.querySelectorAll('#r-fields .r-field').forEach(el => { payload[el.dataset.key] = el.value.trim(); });
-  const r = await fetch(`/api/entities/${encodeURIComponent(activeEntity.entity_id)}/records`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const base = `/api/entities/${encodeURIComponent(activeEntity.entity_id)}/records`;
+  const wasCorrection = !!correctingId;
+  if(wasCorrection) payload.reason = document.getElementById('r-reason').value.trim();
+  const url = wasCorrection ? `${base}/${encodeURIComponent(correctingId)}/correct` : base;
+  const r = await fetch(url, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
   const d = await r.json();
   if(!r.ok || !d.ok) return toast(`Not saved: ${d.error || r.status}`, true);
   toggleRecordModal(false);
-  document.getElementById('r-source').value = ''; document.getElementById('r-note').value = '';
+  ['r-source','r-note','r-reason'].forEach(id => document.getElementById(id).value = '');
   await refreshActive();
-  toast('Record saved (investigator-entered, not verified)');
+  toast(wasCorrection ? 'Correction saved; previous values kept in history' : 'Record saved (investigator-entered, not verified)');
 }
 
 async function deleteRecord(recordId){
@@ -989,7 +1038,7 @@ function wipeSession(){
   toast('Session search history, active filters, and probe state wiped.');
 }
 
-// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-7 switch dossier tabs
+// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-8 switch dossier tabs
 window.addEventListener('keydown', e => {
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea';
@@ -1014,7 +1063,7 @@ window.addEventListener('keydown', e => {
     if(activeEntity) closeDossier();
     return;
   }
-  if(!typing && activeEntity && ['1','2','3','4','5','6','7'].includes(e.key)){
+  if(!typing && activeEntity && ['1','2','3','4','5','6','7','8'].includes(e.key)){
     setDossierTab(Number(e.key));
   }
 });
