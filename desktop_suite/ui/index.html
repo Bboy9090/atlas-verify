@@ -106,6 +106,7 @@
     background: var(--gold); color: #080b10; border: none; padding: 9px 15px;
     border-radius: 9px; font-weight: 800; font-size: 12.5px; cursor: pointer;
   }
+  .btn:disabled { opacity: 0.4; cursor: not-allowed; }
   .btn:hover { filter: brightness(1.06); }
   .btn.cyan { background: var(--cyan); color: #080b10; }
   .btn.ghost { background: var(--card2); color: var(--text); border: 1px solid var(--border); }
@@ -260,7 +261,7 @@
         <button class="sample-chip" onclick="quickQuery('m.chen@meridian-arch.example')">m.chen@meridian-arch.example</button>
         <button class="sample-chip" onclick="quickQuery('@evance_dev')">@evance_dev</button>
         <button class="sample-chip" onclick="quickQuery('418 Mercer St')">418 Mercer St</button>
-        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-6</span> dossier tabs</span>
+        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-7</span> dossier tabs</span>
       </div>
       <div class="quick-bar" id="recent-bar" style="display:none;"></div>
     </section>
@@ -293,6 +294,7 @@
           <button class="btn ghost sm" onclick="exportDossier('json')">Export JSON</button>
           <button class="btn cyan sm" onclick="exportDossier('csv')">Export CSV</button>
           <button class="btn sm" id="btn-add-rec" style="display:none;" onclick="toggleRecordModal(true)">+ Add Record</button>
+          <button class="btn ghost sm" id="btn-import" style="display:none;" onclick="toggleImportModal(true)">Import CSV</button>
           <button class="btn danger sm" id="btn-del-ent" style="display:none;" onclick="deleteSelectedLocal()">Delete Subject</button>
         </div>
       </div>
@@ -306,6 +308,7 @@
           <button class="dtab" data-tab="4" onclick="setDossierTab(4)">4. Public / Court &amp; Evidence</button>
           <button class="dtab" data-tab="5" onclick="setDossierTab(5)">5. Digital / Social Footprint</button>
           <button class="dtab" data-tab="6" onclick="setDossierTab(6)">6. Names &amp; Work History</button>
+          <button class="dtab" data-tab="7" onclick="setDossierTab(7)">7. Timeline</button>
         </div>
         <input class="filter-input" id="field-filter" placeholder="Filter dossier fields..." oninput="renderDossierTab()" />
       </div>
@@ -366,6 +369,29 @@
     <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
       <button class="btn ghost" onclick="toggleRecordModal(false)">Cancel</button>
       <button class="btn" onclick="submitRecord()">Save Record</button>
+    </div>
+  </div>
+</div>
+
+<!-- Modal: authorized CSV import -->
+<div class="modal-bg" id="import-modal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3 style="font-size:16px;color:var(--gold);">Import Records from CSV</h3>
+      <button class="btn ghost sm" onclick="toggleImportModal(false)">✕</button>
+    </div>
+    <p style="font-size:12px;color:var(--muted);">Import only data you are authorized to hold. Columns: section plus name, kind, value, type, status, from, to, relationship, employer, title, platform, handle, url, note, source. Preview first; every row must be valid, and the file must not change between preview and import.</p>
+    <input id="imp-path" placeholder="Absolute path to a UTF-8 .csv file *" />
+    <select id="imp-basis">
+      <option value="subject consent">Basis: subject consent</option>
+      <option value="own records">Basis: own records</option>
+      <option value="lawful case">Basis: lawful case</option>
+    </select>
+    <input id="imp-ref" placeholder="Basis reference * (consent form id, case number…)" />
+    <div id="imp-preview"></div>
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn ghost" onclick="previewImport()">Preview</button>
+      <button class="btn" id="imp-commit" onclick="commitImport()" disabled>Import All Rows</button>
     </div>
   </div>
 </div>
@@ -568,6 +594,7 @@ function openDossier(idx){
     `Aliases: ${esc((activeEntity.aliases||[]).join(', ') || 'None')} &bull; Age: <span class="num">${esc(activeEntity.age_range)}</span> &bull; ${esc(activeEntity.primary_city)} &bull; Freshness: <span class="num">${esc(activeEntity.freshness)}</span>`;
   document.getElementById('btn-del-ent').style.display = isLocal ? 'inline-block' : 'none';
   document.getElementById('btn-add-rec').style.display = isLocal ? 'inline-block' : 'none';
+  document.getElementById('btn-import').style.display = isLocal ? 'inline-block' : 'none';
   setDossierTab(1);
 }
 
@@ -716,6 +743,27 @@ function renderDossierTab(){
           <div class="attr-actions">${provBadge(df.provenance)}<button class="btn ghost sm" onclick="copyText(${jsArg(df.handle)},'Handle')">Copy</button>${recDel(df)}</div>
         </div>`).join('') || '<div class="attr-sub">No matching handles or domains.</div>'}
       </div>`;
+  } else if(activeTab === 7){
+    body.innerHTML = '<div class="attr-sub">Loading timeline…</div>';
+    const forId = e.entity_id;
+    fetch(`/api/entities/${encodeURIComponent(forId)}/timeline`).then(r => r.json()).then(t => {
+      if(activeTab !== 7 || activeEntity?.entity_id !== forId) return;
+      if(!t.ok){ body.innerHTML = `<div class="attr-sub">Timeline unavailable: ${esc(t.error)}</div>`; return; }
+      const evs = t.events.filter(x => matchesFilter(x, flt));
+      body.innerHTML = `
+        <div class="attr-sub" style="margin-bottom:10px;">${esc(t.note)}</div>
+        <h3 style="font-size:12px;color:var(--gold);text-transform:uppercase;margin-bottom:8px;">Review Flags (${t.review_flags.length})</h3>
+        <div class="attr-list" style="margin-bottom:14px;" id="timeline-flags">
+          ${t.review_flags.map(f => `<div class="attr-row"><div class="attr-main"><div class="attr-val">${esc(f.message)}</div><div class="attr-sub">Prompt for review, not a finding &bull; ${esc(f.kind)}</div></div><span class="badge inf">REVIEW</span></div>`).join('') || '<div class="attr-sub">No definite date conflicts. Partial dates that could be consecutive are not flagged.</div>'}
+        </div>
+        <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Dated Events (${evs.length})</h3>
+        <div class="attr-list" style="margin-bottom:14px;" id="timeline-events">
+          ${evs.map(ev => `<div class="attr-row"><div class="attr-main"><div class="attr-val"><span class="num">${esc(ev.from||'?')}${ev.to ? ' → ' + esc(ev.to) : (ev.status==='current' ? ' → present' : '')}</span> &nbsp; ${esc(ev.label)}: ${esc(ev.text)}</div><div class="attr-sub">${ev.status ? esc(ev.status) + ' &bull; ' : ''}Basis: ${esc(ev.basis)} &bull; Source: ${esc(ev.source)}</div></div>${provBadge(ev.provenance)}</div>`).join('') || '<div class="attr-sub">No dated entries yet.</div>'}
+        </div>
+        <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Undated (${t.undated.length})</h3>
+        <div class="attr-list">${t.undated.map(u => `<div class="attr-row"><div class="attr-main"><div class="attr-val">${esc(u.label)}: ${esc(u.text)}</div><div class="attr-sub">No reported dates &bull; Source: ${esc(u.source)}</div></div>${provBadge(u.provenance)}</div>`).join('') || '<div class="attr-sub">None.</div>'}</div>
+        ${(e.imports||[]).length ? `<h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin:14px 0 8px;">Imports (${e.imports.length})</h3><div class="attr-list" id="imports-list">${e.imports.map(i => `<div class="attr-row"><div class="attr-main"><div class="attr-val">${esc(i.file)} &bull; ${esc(i.rows)} rows</div><div class="attr-sub">Basis: ${esc(i.basis)} — ${esc(i.basis_reference)} &bull; SHA-256 <span class="num">${esc(i.sha256.slice(0,16))}…</span> &bull; ${esc(i.imported_utc)}</div></div></div>`).join('')}</div>` : ''}`;
+    }).catch(() => { body.innerHTML = '<div class="attr-sub">Timeline unavailable: local engine did not respond.</div>'; });
   } else if(activeTab === 6){
     const names = (e.former_names||[]).filter(x => matchesFilter(x, flt));
     const jobs = (e.employment||[]).filter(x => matchesFilter(x, flt));
@@ -892,6 +940,41 @@ async function deleteRecord(recordId){
   toast('Record removed');
 }
 
+let importPlan = null;
+function toggleImportModal(show){
+  document.getElementById('import-modal').classList.toggle('show', show);
+  importPlan = null;
+  document.getElementById('imp-preview').innerHTML = '';
+  document.getElementById('imp-commit').disabled = true;
+}
+
+function importBody(){
+  return { path: document.getElementById('imp-path').value.trim(),
+           basis: document.getElementById('imp-basis').value,
+           basis_reference: document.getElementById('imp-ref').value.trim() };
+}
+
+async function previewImport(){
+  const r = await fetch(`/api/entities/${encodeURIComponent(activeEntity.entity_id)}/import`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(importBody())});
+  const d = await r.json();
+  const box = document.getElementById('imp-preview');
+  if(!r.ok || !d.ok){ importPlan = null; document.getElementById('imp-commit').disabled = true; box.innerHTML = `<div class="attr-sub" id="imp-error">Cannot import: ${esc(d.error || r.status)}</div>`; return; }
+  importPlan = d;
+  box.innerHTML = `<div class="attr-sub" id="imp-summary">${esc(d.file)} &bull; SHA-256 <span class="num">${esc(d.sha256.slice(0,16))}…</span> &bull; ${d.valid} valid, ${d.invalid} invalid${d.invalid ? ' — fix the file; nothing is imported while any row is invalid' : ''}</div>
+    <div style="max-height:180px;overflow:auto;">${d.rows.map(row => `<div class="attr-sub">Row ${row.row}: ${row.ok ? `✓ ${esc(row.section)}` : `✗ ${esc(row.section||'')} — ${esc(row.error)}`}</div>`).join('')}</div>`;
+  document.getElementById('imp-commit').disabled = d.invalid > 0;
+}
+
+async function commitImport(){
+  if(!importPlan || importPlan.invalid) return;
+  const r = await fetch(`/api/entities/${encodeURIComponent(activeEntity.entity_id)}/import`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({...importBody(), commit: true, expected_sha256: importPlan.sha256})});
+  const d = await r.json();
+  if(!r.ok || !d.ok) return toast(`Not imported: ${d.error || r.status}`, true);
+  toggleImportModal(false);
+  await refreshActive();
+  toast(`Imported ${d.imported.rows} rows from ${d.imported.file}`);
+}
+
 function wipeSession(){
   recentQueries = [];
   activeEntity = null;
@@ -906,7 +989,7 @@ function wipeSession(){
   toast('Session search history, active filters, and probe state wiped.');
 }
 
-// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-6 switch dossier tabs
+// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-7 switch dossier tabs
 window.addEventListener('keydown', e => {
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea';
@@ -925,12 +1008,13 @@ window.addEventListener('keydown', e => {
     if(document.getElementById('add-modal').classList.contains('show')){ toggleAddModal(false); return; }
     if(document.getElementById('optout-modal').classList.contains('show')){ toggleOptOut(false); return; }
     if(document.getElementById('record-modal').classList.contains('show')){ toggleRecordModal(false); return; }
+    if(document.getElementById('import-modal').classList.contains('show')){ toggleImportModal(false); return; }
     document.getElementById('q-input').value = '';
     onQueryInput();
     if(activeEntity) closeDossier();
     return;
   }
-  if(!typing && activeEntity && ['1','2','3','4','5','6'].includes(e.key)){
+  if(!typing && activeEntity && ['1','2','3','4','5','6','7'].includes(e.key)){
     setDossierTab(Number(e.key));
   }
 });
