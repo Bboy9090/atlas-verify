@@ -325,7 +325,8 @@ def _hash_key(k: str) -> str:
 
 
 def entity_identifier_hashes(ent: dict) -> set:
-    names = [ent.get("full_name") or ""] + list(ent.get("aliases") or [])
+    names = ([ent.get("full_name") or ""] + list(ent.get("aliases") or [])
+             + [r.get("name", "") for r in ent.get("former_names") or []])
     keys = set()
     for n in names:
         keys |= _identifier_keys(full_name=n)
@@ -341,6 +342,17 @@ def suppressed_hashes() -> set:
 def is_suppressed(ent: dict, hashes: set | None = None) -> bool:
     hashes = suppressed_hashes() if hashes is None else hashes
     return bool(entity_identifier_hashes(ent) & hashes)
+
+
+def redact_third_parties(ent: dict, hashes: set) -> dict:
+    """Return a copy without relatives/associates whose own name is on the opt-out list."""
+    def visible(row):
+        return not ({_hash_key(k) for k in _identifier_keys(full_name=row.get("name", ""))} & hashes)
+    out = dict(ent)
+    for key in ("relatives", "associates"):
+        if out.get(key):
+            out[key] = [r for r in out[key] if visible(r)]
+    return out
 
 
 def add_suppression(body) -> dict:
@@ -413,6 +425,119 @@ def delete_local_entity(entity_id: str) -> None:
     def drop(rows):
         target = selected_entity(rows, entity_id)
         rows.remove(target)
+    _mutate(_entities_db(), load_local_entities, drop)
+
+
+# ---------------------------------------------------------------- subject history records
+
+RECORD_SECTIONS = {
+    # section: (required text fields, optional text fields, allowed enumerations)
+    "former_names": (("name",), (), {"kind": ("alias", "maiden", "former", "nickname")}),
+    "phones": (("value",), ("type",), {"status": ("current", "former")}),
+    "emails": (("value",), (), {"status": ("current", "former")}),
+    "addresses": (("value",), (), {"status": ("current", "former")}),
+    "relatives": (("name",), (), {"relationship": ("parent", "sibling", "spouse", "former spouse", "child",
+                                                   "grandparent", "other relative")}),
+    "employment": (("employer",), ("title",), {"status": ("current", "former")}),
+    "digital_footprint": (("platform", "handle"), ("url",), {}),
+}
+_DATE_RE = re.compile(r"^\d{4}(-(0[1-9]|1[0-2])(-(0[1-9]|[12]\d|3[01]))?)?$")
+
+
+def _reported_date(body, key):
+    v = text_field(body, key, 10, optional=True).strip()
+    if not v:
+        return ""
+    if not _DATE_RE.match(v):
+        raise CaseError(f"Invalid {key}: use YYYY, YYYY-MM or YYYY-MM-DD")
+    try:
+        if len(v) == 10:
+            datetime.strptime(v, "%Y-%m-%d")
+    except ValueError as exc:
+        raise CaseError(f"Invalid {key}: not a calendar date") from exc
+    if v > datetime.now(timezone.utc).strftime("%Y-%m-%d")[:len(v)]:
+        raise CaseError(f"Invalid {key}: in the future")
+    return v
+
+
+def _record_identifier_keys(section: str, rec: dict) -> set:
+    if section in ("former_names", "relatives"):
+        return _identifier_keys(full_name=rec["name"])
+    if section == "phones":
+        return _identifier_keys(phones=[rec["value"]])
+    if section == "emails":
+        return _identifier_keys(emails=[rec["value"]])
+    return set()
+
+
+def build_record(section: str, body) -> dict:
+    if section not in RECORD_SECTIONS:
+        raise CaseError("Unknown record section")
+    required, optional, enums = RECORD_SECTIONS[section]
+    rec = {k: text_field(body, k, 500).strip() for k in required}
+    rec.update({k: text_field(body, k, 500, optional=True).strip() for k in optional})
+    for key, allowed in enums.items():
+        v = text_field(body, key, 40).strip().lower()
+        if v not in allowed:
+            raise CaseError(f"Invalid {key}: choose one of {', '.join(allowed)}")
+        rec[key] = v
+    if section == "emails" and not re.match(r"^[^\s@]+@[^\s@]+\.[^\s@]+$", rec["value"]):
+        raise CaseError("Invalid email address")
+    if section == "phones" and len(_normalize_phone(rec["value"])) < 7:
+        raise CaseError("Invalid phone number")
+    if section == "digital_footprint" and rec.get("url") and not re.match(r"^https?://\S+$", rec["url"]):
+        raise CaseError("Profile URL must start with http:// or https://")
+    if section != "relatives":
+        start, end = _reported_date(body, "from"), _reported_date(body, "to")
+        if start and end and start[:min(len(start), len(end))] > end[:min(len(start), len(end))]:
+            raise CaseError("'from' is after 'to'")
+        if rec.get("status") == "current" and end:
+            raise CaseError("A current entry cannot have an end date; mark it former")
+        rec["reported_from"], rec["reported_to"] = start, end
+        if section == "addresses":
+            rec["span"] = f"{start or '?'}–{end or ('Present' if rec['status'] == 'current' else '?')} ({rec['status']}, reported)"
+    now = _iso_now()
+    rec.update({
+        "record_id": "REC-" + uuid4().hex,
+        "provenance": ENTERED_PROVENANCE,
+        "source": text_field(body, "source", 500).strip(),
+        "note": text_field(body, "note", 2000, optional=True).strip(),
+        "recorded_utc": now,
+        "date": now[:10],
+    })
+    if section == "relatives":
+        rec["relationship_basis"] = "reported, not verified"
+    return rec
+
+
+def add_entity_record(entity_id: str, body) -> dict:
+    """Add one investigator-entered history record to a local subject (never to SAMPLE data)."""
+    if not isinstance(body, dict):
+        raise CaseError("JSON object required")
+    section = text_field(body, "section", 40)
+    rec = build_record(section, body)
+    hashes = suppressed_hashes()
+    if {_hash_key(k) for k in _record_identifier_keys(section, rec)} & hashes:
+        raise CaseError("Entry matches an opt-out/suppression entry; not stored")
+    def add(rows):
+        ent = selected_entity(rows, entity_id)
+        if is_suppressed(ent, hashes):
+            raise CaseError("Subject is suppressed (opt-out); not changed")
+        ent.setdefault(section, []).insert(0, rec)
+        return rec
+    return _mutate(_entities_db(), load_local_entities, add)
+
+
+def delete_entity_record(entity_id: str, record_id: str) -> None:
+    def drop(rows):
+        ent = selected_entity(rows, entity_id)
+        for section in RECORD_SECTIONS:
+            items = ent.get(section) or []
+            hits = [r for r in items if isinstance(r, dict) and r.get("record_id") == record_id]
+            if hits:
+                items.remove(hits[0])
+                return
+        raise CaseError("Unknown record")
     _mutate(_entities_db(), load_local_entities, drop)
 
 
@@ -522,6 +647,11 @@ def score_entity_match(ent: dict, query: str, mode: str) -> tuple[int, list[str]
 
     name = (ent.get("full_name") or "").lower()
     aliases = [a.lower() for a in ent.get("aliases") or []]
+    former = [(r.get("name") or "").lower() for r in ent.get("former_names") or []]
+    aliases += former
+    if ql in former:
+        score = max(score, 90)
+        reasons.append("Exact former/maiden name match (reported)")
     if ql == name:
         score += 96
         reasons.append("Exact full name match")
@@ -568,6 +698,16 @@ def score_entity_match(ent: dict, query: str, mode: str) -> tuple[int, list[str]
         if ql in (assoc.get("name") or "").lower():
             score = max(score, 62)
             reasons.append(f"Linked associate: {assoc.get('name')}")
+
+    for rel in ent.get("relatives") or []:
+        if ql in (rel.get("name") or "").lower():
+            score = max(score, 60)
+            reasons.append(f"Reported relative: {rel.get('name')}")
+
+    for job in ent.get("employment") or []:
+        if len(ql) >= 3 and ql in (job.get("employer") or "").lower():
+            score = max(score, 55)
+            reasons.append(f"Reported employer: {job.get('employer')}")
 
     return min(99, score), reasons
 
@@ -686,12 +826,21 @@ def _export_dossier_csv(ent: dict) -> str:
     row("Section", "Type/Platform", "Value", "Provenance", "Source", "Date")
     row("Subject", ent.get("entity_id", ""), ent.get("full_name", ""), "", "", "")
     row("Dataset", "", ent.get("dataset", ""), "", "", "")
+    def when(r):
+        span = f"{r.get('reported_from') or '?'}..{r.get('reported_to') or ''}" if (r.get("reported_from") or r.get("reported_to")) else ""
+        return " ".join(x for x in (r.get("status", ""), span) if x)
+    for n in ent.get("former_names") or []:
+        row("Former Name", n.get("kind", ""), n.get("name", ""), n.get("provenance", ""), n.get("source", ""), when(n) or n.get("date", ""))
     for p in ent.get("phones") or []:
-        row("Phone", p.get("type", ""), p.get("value", ""), p.get("provenance", ""), p.get("source", ""), p.get("date", ""))
+        row("Phone", " ".join(x for x in (p.get("type", ""), when(p)) if x), p.get("value", ""), p.get("provenance", ""), p.get("source", ""), p.get("date", ""))
     for e in ent.get("emails") or []:
-        row("Email", "Email", e.get("value", ""), e.get("provenance", ""), e.get("source", ""), e.get("date", ""))
+        row("Email", when(e) or "Email", e.get("value", ""), e.get("provenance", ""), e.get("source", ""), e.get("date", ""))
     for a in ent.get("addresses") or []:
         row("Address", a.get("span", ""), a.get("value", ""), a.get("provenance", ""), a.get("source", ""), a.get("date", ""))
+    for r in ent.get("relatives") or []:
+        row("Relative", f"{r.get('relationship', '')} (reported)", r.get("name", ""), r.get("provenance", ""), r.get("source", ""), r.get("date", ""))
+    for j in ent.get("employment") or []:
+        row("Employment", when(j), f"{j.get('title', '')} @ {j.get('employer', '')}".strip(" @"), j.get("provenance", ""), j.get("source", ""), j.get("date", ""))
     for r in ent.get("associates") or []:
         row("Associate", r.get("relation", ""), r.get("name", ""), r.get("provenance", ""), r.get("source", ""), r.get("date", ""))
     for pr in ent.get("public_records") or []:
@@ -759,8 +908,10 @@ def export_dossier(body) -> dict:
     if fmt not in ("json", "csv"):
         raise CaseError(f"Unsupported format: {fmt}")
     ent = find_entity(entity_id)
-    if is_suppressed(ent):
+    hashes = suppressed_hashes()
+    if is_suppressed(ent, hashes):
         raise CaseError("Subject is suppressed (opt-out); export refused")
+    ent = redact_third_parties(ent, hashes)
     exported = _iso_now()
     if fmt == "json":
         doc = {"export_kind": "bobbys-case-file-dossier", "exported_utc": exported, "dataset": ent.get("dataset"),
@@ -835,6 +986,7 @@ def search_entities(query: str, mode: str) -> list:
     for ent in load_local_entities() + SAMPLE_ENTITIES:
         if is_suppressed(ent, hashes):
             continue
+        ent = redact_third_parties(ent, hashes)
         if not query:
             scored.append((0, _candidate(ent, ["Indexed record (no query)"])))
             continue
@@ -910,8 +1062,9 @@ def create_app(port: int, bundle_root: Path, meta: dict) -> Flask:
         try:
             if request.method == "GET":
                 hashes = suppressed_hashes()
-                return jsonify({"ok": True, "local": [e for e in load_local_entities() if not is_suppressed(e, hashes)],
-                                "samples": SAMPLE_ENTITIES})
+                return jsonify({"ok": True,
+                                "local": [redact_third_parties(e, hashes) for e in load_local_entities() if not is_suppressed(e, hashes)],
+                                "samples": [redact_third_parties(e, hashes) for e in SAMPLE_ENTITIES if not is_suppressed(e, hashes)]})
             ent = create_local_entity(request.get_json(silent=True))
             return jsonify({"ok": True, "entity": ent}), 201
         except store_errors as exc:
@@ -924,6 +1077,21 @@ def create_app(port: int, bundle_root: Path, meta: dict) -> Flask:
         except store_errors as exc:
             return fail(exc, 404)
         return jsonify({"ok": True, "deleted": entity_id})
+
+    @app.route("/api/entities/<entity_id>/records", methods=["POST"])
+    def add_record(entity_id: str):
+        try:
+            return jsonify({"ok": True, "record": add_entity_record(entity_id, request.get_json(silent=True))}), 201
+        except store_errors as exc:
+            return fail(exc)
+
+    @app.route("/api/entities/<entity_id>/records/<record_id>", methods=["DELETE"])
+    def delete_record(entity_id: str, record_id: str):
+        try:
+            delete_entity_record(entity_id, record_id)
+        except store_errors as exc:
+            return fail(exc, 404)
+        return jsonify({"ok": True, "deleted": record_id})
 
     @app.route("/api/suppressions", methods=["GET", "POST"])
     def suppressions():

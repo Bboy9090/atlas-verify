@@ -187,7 +187,7 @@
     background: var(--card); border: 1px solid var(--border); border-radius: 14px;
     max-width: 520px; width: 100%; padding: 20px; display: flex; flex-direction: column; gap: 10px;
   }
-  .modal input, .modal textarea {
+  .modal input, .modal textarea, .modal select {
     width: 100%; background: #080b10; border: 1px solid var(--border); color: var(--text);
     padding: 8px 10px; border-radius: 8px; font-size: 13px; font-family: inherit;
   }
@@ -260,7 +260,7 @@
         <button class="sample-chip" onclick="quickQuery('m.chen@meridian-arch.example')">m.chen@meridian-arch.example</button>
         <button class="sample-chip" onclick="quickQuery('@evance_dev')">@evance_dev</button>
         <button class="sample-chip" onclick="quickQuery('418 Mercer St')">418 Mercer St</button>
-        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-5</span> dossier tabs</span>
+        <span style="margin-left:auto;"><span class="kbd">/</span> focus &bull; <span class="kbd">Esc</span> clear &bull; <span class="kbd">1-6</span> dossier tabs</span>
       </div>
       <div class="quick-bar" id="recent-bar" style="display:none;"></div>
     </section>
@@ -292,6 +292,7 @@
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
           <button class="btn ghost sm" onclick="exportDossier('json')">Export JSON</button>
           <button class="btn cyan sm" onclick="exportDossier('csv')">Export CSV</button>
+          <button class="btn sm" id="btn-add-rec" style="display:none;" onclick="toggleRecordModal(true)">+ Add Record</button>
           <button class="btn danger sm" id="btn-del-ent" style="display:none;" onclick="deleteSelectedLocal()">Delete Subject</button>
         </div>
       </div>
@@ -304,6 +305,7 @@
           <button class="dtab" data-tab="3" onclick="setDossierTab(3)">3. Associates &amp; Relatives</button>
           <button class="dtab" data-tab="4" onclick="setDossierTab(4)">4. Public / Court &amp; Evidence</button>
           <button class="dtab" data-tab="5" onclick="setDossierTab(5)">5. Digital / Social Footprint</button>
+          <button class="dtab" data-tab="6" onclick="setDossierTab(6)">6. Names &amp; Work History</button>
         </div>
         <input class="filter-input" id="field-filter" placeholder="Filter dossier fields..." oninput="renderDossierTab()" />
       </div>
@@ -341,6 +343,33 @@
   </div>
 </div>
 
+<!-- Modal: Add history record to a local subject -->
+<div class="modal-bg" id="record-modal">
+  <div class="modal">
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <h3 style="font-size:16px;color:var(--gold);">Add Record to Local Subject</h3>
+      <button class="btn ghost sm" onclick="toggleRecordModal(false)">✕</button>
+    </div>
+    <p style="font-size:12px;color:var(--muted);">Enter only information you are authorized to hold (consent, your own records, or a lawful case). Entries are labelled INVESTIGATOR-ENTERED, keep their source, and are not verified or linked to anyone automatically. Opt-outs block matching names, phones and emails.</p>
+    <select id="r-section" onchange="renderRecordFields()">
+      <option value="former_names">Former / maiden / other name</option>
+      <option value="phones">Phone (current or former)</option>
+      <option value="emails">Email (current or former)</option>
+      <option value="addresses">Address (current or former)</option>
+      <option value="relatives">Relative</option>
+      <option value="employment">Employment</option>
+      <option value="digital_footprint">Social / online profile</option>
+    </select>
+    <div id="r-fields" class="row2"></div>
+    <input id="r-source" placeholder="Source of this information * (e.g. subject-provided, case document #)" />
+    <input id="r-note" placeholder="Note (optional)" />
+    <div style="display:flex;justify-content:flex-end;gap:8px;margin-top:4px;">
+      <button class="btn ghost" onclick="toggleRecordModal(false)">Cancel</button>
+      <button class="btn" onclick="submitRecord()">Save Record</button>
+    </div>
+  </div>
+</div>
+
 <!-- Modal: Opt-out / suppression -->
 <div class="modal-bg" id="optout-modal">
   <div class="modal">
@@ -373,6 +402,11 @@ let recentQueries = [];
 
 function esc(s){
   return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+// Inline-handler argument: a JSON literal HTML-escaped so its quotes cannot end the attribute.
+function jsArg(v){
+  return esc(JSON.stringify(v == null ? '' : v));
 }
 
 function toast(msg, isErr=false){
@@ -429,7 +463,7 @@ function renderRecents(){
   if(!recentQueries.length){ bar.style.display = 'none'; return; }
   bar.style.display = 'flex';
   bar.innerHTML = '<span>Recent:</span>' + recentQueries.slice(0, 6).map(r =>
-    `<button class="sample-chip" onclick="quickQuery(${JSON.stringify(r)})">${esc(r)}</button>`
+    `<button class="sample-chip" onclick="quickQuery(${jsArg(r)})">${esc(r)}</button>`
   ).join('');
 }
 
@@ -472,7 +506,7 @@ async function runSearch(){
             </div>
             <div class="attr-actions">
               <span class="badge ${c.provenance==='VERIFIED'?'ver':'inf'}">${esc(c.provenance)}</span>
-              <button class="btn ghost sm" onclick="copyText(${JSON.stringify(c.value)}, ${JSON.stringify(c.label)})">Copy</button>
+              <button class="btn ghost sm" onclick="copyText(${jsArg(c.value)}, ${jsArg(c.label)})">Copy</button>
             </div>
           </div>`).join('')}
       </div>`;
@@ -533,6 +567,7 @@ function openDossier(idx){
   document.getElementById('d-meta').innerHTML =
     `Aliases: ${esc((activeEntity.aliases||[]).join(', ') || 'None')} &bull; Age: <span class="num">${esc(activeEntity.age_range)}</span> &bull; ${esc(activeEntity.primary_city)} &bull; Freshness: <span class="num">${esc(activeEntity.freshness)}</span>`;
   document.getElementById('btn-del-ent').style.display = isLocal ? 'inline-block' : 'none';
+  document.getElementById('btn-add-rec').style.display = isLocal ? 'inline-block' : 'none';
   setDossierTab(1);
 }
 
@@ -557,6 +592,20 @@ function matchesFilter(obj, flt){
   return JSON.stringify(obj).toLowerCase().includes(flt);
 }
 
+function histSub(r){
+  const parts = [];
+  if(r.status) parts.push(`<span class="badge ${r.status==='current'?'live':'sample'}">${esc(r.status.toUpperCase())}</span>`);
+  if(r.reported_from || r.reported_to) parts.push(`Reported <span class="num">${esc(r.reported_from||'?')} → ${esc(r.reported_to|| (r.status==='current'?'present':'?'))}</span>`);
+  parts.push(`Source: ${esc(r.source)} (<span class="num">${esc(r.date)}</span>)`);
+  if(r.note) parts.push(`Note: ${esc(r.note)}`);
+  return parts.join(' &bull; ');
+}
+
+function recDel(r){
+  if(!activeEntity || activeEntity.dataset !== 'LOCAL CASE RECORD' || !r.record_id) return '';
+  return `<button class="btn ghost sm" onclick="deleteRecord(${jsArg(r.record_id)})">Remove</button>`;
+}
+
 function renderDossierTab(){
   if(!activeEntity) return;
   const e = activeEntity;
@@ -570,14 +619,15 @@ function renderDossierTab(){
     const h0 = (e.digital_footprint||[])[0]?.handle || 'None';
     body.innerHTML = `
       <div class="kpi-grid">
-        <div class="kpi"><label>Primary Phone</label><div class="val num">${esc(p0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(p0)},'Phone')">Copy</button></div>
-        <div class="kpi"><label>Primary Email</label><div class="val num">${esc(m0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(m0)},'Email')">Copy</button></div>
-        <div class="kpi"><label>Current Address</label><div class="val">${esc(a0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(a0)},'Address')">Copy</button></div>
-        <div class="kpi"><label>Primary Handle</label><div class="val num">${esc(h0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${JSON.stringify(h0)},'Handle')">Copy</button></div>
+        <div class="kpi"><label>Primary Phone</label><div class="val num">${esc(p0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${jsArg(p0)},'Phone')">Copy</button></div>
+        <div class="kpi"><label>Primary Email</label><div class="val num">${esc(m0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${jsArg(m0)},'Email')">Copy</button></div>
+        <div class="kpi"><label>Current Address</label><div class="val">${esc(a0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${jsArg(a0)},'Address')">Copy</button></div>
+        <div class="kpi"><label>Primary Handle</label><div class="val num">${esc(h0)}</div><button class="btn ghost sm" style="margin-top:6px;" onclick="copyText(${jsArg(h0)},'Handle')">Copy</button></div>
       </div>
       <div class="attr-row" style="margin-bottom:10px;">
         <div class="attr-main">
           <div class="attr-val">Correlated Summary</div>
+          ${(e.former_names||[]).length ? `<div class="attr-sub">Former / other names (reported): ${esc(e.former_names.map(n => `${n.name} (${n.kind})`).join(', '))}</div>` : ''}
           <div class="attr-sub">${esc(e.summary)}</div>
         </div>
       </div>
@@ -596,32 +646,40 @@ function renderDossierTab(){
       <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Phone Numbers (${phones.length})</h3>
       <div class="attr-list" style="margin-bottom:14px;">
         ${phones.map(p => `<div class="attr-row">
-          <div class="attr-main"><div class="attr-val num">${esc(p.value)}</div><div class="attr-sub">${esc(p.type)} &bull; ${esc(p.carrier||'Carrier Unverified')} &bull; Source: ${esc(p.source)} (<span class="num">${esc(p.date)}</span>)</div></div>
-          <div class="attr-actions">${provBadge(p.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(p.value)},'Phone')">Copy</button></div>
+          <div class="attr-main"><div class="attr-val num">${esc(p.value)}</div><div class="attr-sub">${esc(p.type||'Phone')} &bull; ${esc(p.carrier||'Carrier unverified')} &bull; ${histSub(p)}</div></div>
+          <div class="attr-actions">${provBadge(p.provenance)}<button class="btn ghost sm" onclick="copyText(${jsArg(p.value)},'Phone')">Copy</button>${recDel(p)}</div>
         </div>`).join('') || '<div class="attr-sub">No matching phones.</div>'}
       </div>
       <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Email Addresses (${emails.length})</h3>
       <div class="attr-list" style="margin-bottom:14px;">
         ${emails.map(m => `<div class="attr-row">
-          <div class="attr-main"><div class="attr-val num">${esc(m.value)}</div><div class="attr-sub">Source: ${esc(m.source)} (<span class="num">${esc(m.date)}</span>)</div></div>
-          <div class="attr-actions">${provBadge(m.provenance)}<button class="btn cyan sm" onclick="probeInline(${JSON.stringify(m.value)},'email')">Live DNS Probe</button><button class="btn ghost sm" onclick="copyText(${JSON.stringify(m.value)},'Email')">Copy</button></div>
+          <div class="attr-main"><div class="attr-val num">${esc(m.value)}</div><div class="attr-sub">${histSub(m)}</div></div>
+          <div class="attr-actions">${provBadge(m.provenance)}<button class="btn cyan sm" onclick="probeInline(${jsArg(m.value)},'email')">Live DNS Probe</button><button class="btn ghost sm" onclick="copyText(${jsArg(m.value)},'Email')">Copy</button>${recDel(m)}</div>
         </div>`).join('') || '<div class="attr-sub">No matching emails.</div>'}
       </div>
       <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Residential Address History (${addrs.length})</h3>
       <div class="attr-list">
         ${addrs.map(a => `<div class="attr-row">
-          <div class="attr-main"><div class="attr-val">${esc(a.value)}</div><div class="attr-sub">Span: <span class="num">${esc(a.span)}</span> &bull; Source: ${esc(a.source)} (<span class="num">${esc(a.date)}</span>)</div></div>
-          <div class="attr-actions">${provBadge(a.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(a.value)},'Address')">Copy</button></div>
+          <div class="attr-main"><div class="attr-val">${esc(a.value)}</div><div class="attr-sub">${a.record_id ? histSub(a) : `Span: <span class="num">${esc(a.span)}</span> &bull; Source: ${esc(a.source)} (<span class="num">${esc(a.date)}</span>)`}</div></div>
+          <div class="attr-actions">${provBadge(a.provenance)}<button class="btn ghost sm" onclick="copyText(${jsArg(a.value)},'Address')">Copy</button>${recDel(a)}</div>
         </div>`).join('') || '<div class="attr-sub">No matching addresses.</div>'}
       </div>`;
   } else if(activeTab === 3){
     const assocs = (e.associates||[]).filter(x => matchesFilter(x, flt));
+    const rels = (e.relatives||[]).filter(x => matchesFilter(x, flt));
     body.innerHTML = `
-      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Correlated Associates &amp; Relatives (${assocs.length})</h3>
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Reported Relatives (${rels.length})</h3>
+      <div class="attr-list" style="margin-bottom:14px;" id="relatives-list">
+        ${rels.map(r => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val">${esc(r.name)}</div><div class="attr-sub">Relationship: ${esc(r.relationship)} (${esc(r.relationship_basis||'reported')}) &bull; ${histSub(r)}</div></div>
+          <div class="attr-actions">${provBadge(r.provenance)}${recDel(r)}</div>
+        </div>`).join('') || '<div class="attr-sub">No relatives recorded. Relationships are only what the investigator enters; nothing is inferred.</div>'}
+      </div>
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Correlated Associates (${assocs.length})</h3>
       <div class="attr-list">
         ${assocs.map(a => `<div class="attr-row">
           <div class="attr-main"><div class="attr-val">${esc(a.name)}</div><div class="attr-sub">Basis: ${esc(a.relation)} &bull; Source: ${esc(a.source)} (<span class="num">${esc(a.date)}</span>)</div></div>
-          <div class="attr-actions">${provBadge(a.provenance)}<button class="btn sm" onclick="quickQuery(${JSON.stringify(a.name)})">Pivot Search →</button></div>
+          <div class="attr-actions">${provBadge(a.provenance)}<button class="btn sm" onclick="quickQuery(${jsArg(a.name)})">Pivot Search →</button></div>
         </div>`).join('') || '<div class="attr-sub">No correlated associates match this filter.</div>'}
       </div>`;
   } else if(activeTab === 4){
@@ -632,7 +690,7 @@ function renderDossierTab(){
       <div class="attr-list" style="margin-bottom:16px;">
         ${recs.map(r => `<div class="attr-row">
           <div class="attr-main"><div class="attr-val">${esc(r.title)}</div><div class="attr-sub"><span class="num">${esc(r.record_id)}</span> &bull; ${esc(r.category)} &bull; ${esc(r.jurisdiction)} (<span class="num">${esc(r.date)}</span>)</div></div>
-          <div class="attr-actions">${provBadge(r.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(r.record_id + ' — ' + r.title)},'Citation')">Copy</button></div>
+          <div class="attr-actions">${provBadge(r.provenance)}<button class="btn ghost sm" onclick="copyText(${jsArg(r.record_id + ' — ' + r.title)},'Citation')">Copy</button></div>
         </div>`).join('') || '<div class="attr-sub">No public/court records in this dossier.</div>'}
       </div>
       <h3 style="font-size:12px;color:var(--gold);text-transform:uppercase;margin-bottom:8px;">Local File Evidence (SHA-256 of the selected file; signature not verified)</h3>
@@ -645,7 +703,7 @@ function renderDossierTab(){
       <div id="ev-live-result" class="attr-list">
         ${evs.map(ev => `<div class="attr-row">
           <div class="attr-main"><div class="attr-val num">${esc(ev.path)}</div><div class="attr-sub num">SHA-256: ${esc(ev.sha256)} &bull; ${esc(ev.size_bytes)} bytes &bull; Signature: ${esc(ev.signature_status||'NOT_VERIFIED')} &bull; Acquired ${esc(ev.acquired_utc||ev.verified_at||'unknown')}</div></div>
-          <div class="attr-actions"><span class="badge inf">SHA-256 COMPUTED</span><button class="btn ghost sm" onclick="copyText(${JSON.stringify(ev.sha256)},'SHA-256')">Copy Hash</button></div>
+          <div class="attr-actions"><span class="badge inf">SHA-256 COMPUTED</span><button class="btn ghost sm" onclick="copyText(${jsArg(ev.sha256)},'SHA-256')">Copy Hash</button></div>
         </div>`).join('') || '<div class="attr-sub">No local file evidence hashed into this subject yet.</div>'}
       </div>`;
   } else if(activeTab === 5){
@@ -654,9 +712,27 @@ function renderDossierTab(){
       <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Digital &amp; Social Footprint (${dfs.length})</h3>
       <div class="attr-list">
         ${dfs.map(df => `<div class="attr-row">
-          <div class="attr-main"><div class="attr-val num">${esc(df.handle)} <span style="font-weight:400;color:var(--muted);">(${esc(df.platform)})</span></div><div class="attr-sub">Source: ${esc(df.source)} (<span class="num">${esc(df.date)}</span>)</div></div>
-          <div class="attr-actions">${provBadge(df.provenance)}<button class="btn ghost sm" onclick="copyText(${JSON.stringify(df.handle)},'Handle')">Copy</button></div>
+          <div class="attr-main"><div class="attr-val num">${esc(df.handle)} <span style="font-weight:400;color:var(--muted);">(${esc(df.platform)})</span></div><div class="attr-sub">${df.url ? `<span class="num">${esc(df.url)}</span> &bull; ` : ''}${histSub(df)}</div></div>
+          <div class="attr-actions">${provBadge(df.provenance)}<button class="btn ghost sm" onclick="copyText(${jsArg(df.handle)},'Handle')">Copy</button>${recDel(df)}</div>
         </div>`).join('') || '<div class="attr-sub">No matching handles or domains.</div>'}
+      </div>`;
+  } else if(activeTab === 6){
+    const names = (e.former_names||[]).filter(x => matchesFilter(x, flt));
+    const jobs = (e.employment||[]).filter(x => matchesFilter(x, flt));
+    body.innerHTML = `
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Former, Maiden &amp; Other Names (${names.length})</h3>
+      <div class="attr-list" style="margin-bottom:14px;" id="names-list">
+        ${names.map(n => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val">${esc(n.name)} <span style="font-weight:400;color:var(--muted);">(${esc(n.kind)})</span></div><div class="attr-sub">${histSub(n)}</div></div>
+          <div class="attr-actions">${provBadge(n.provenance)}<button class="btn sm" onclick="quickQuery(${jsArg(n.name)})">Search Name →</button>${recDel(n)}</div>
+        </div>`).join('') || '<div class="attr-sub">No former or other names recorded.</div>'}
+      </div>
+      <h3 style="font-size:12px;color:var(--cyan);text-transform:uppercase;margin-bottom:8px;">Employment History (${jobs.length})</h3>
+      <div class="attr-list" id="jobs-list">
+        ${jobs.map(j => `<div class="attr-row">
+          <div class="attr-main"><div class="attr-val">${esc(j.title ? j.title + ' — ' : '')}${esc(j.employer)}</div><div class="attr-sub">${histSub(j)}</div></div>
+          <div class="attr-actions">${provBadge(j.provenance)}${recDel(j)}</div>
+        </div>`).join('') || '<div class="attr-sub">No employment recorded.</div>'}
       </div>`;
   }
 }
@@ -765,6 +841,57 @@ async function deleteSelectedLocal(){
   runSearch();
 }
 
+const RECORD_FIELDS = {
+  former_names: [['name','Name *'], ['kind','Kind *', ['maiden','former','alias','nickname']], ['from','Used from (YYYY[-MM[-DD]])'], ['to','Used until']],
+  phones: [['value','Phone number *'], ['type','Type (e.g. Mobile)'], ['status','Status *', ['current','former']], ['from','From'], ['to','To']],
+  emails: [['value','Email *'], ['status','Status *', ['current','former']], ['from','From'], ['to','To']],
+  addresses: [['value','Address *'], ['status','Status *', ['current','former']], ['from','From'], ['to','To']],
+  relatives: [['name','Relative name *'], ['relationship','Relationship *', ['parent','sibling','spouse','former spouse','child','grandparent','other relative']]],
+  employment: [['employer','Employer *'], ['title','Job title'], ['status','Status *', ['current','former']], ['from','From'], ['to','To']],
+  digital_footprint: [['platform','Platform *'], ['handle','Handle *'], ['url','Profile URL (https://…)']],
+};
+
+function renderRecordFields(){
+  const section = document.getElementById('r-section').value;
+  document.getElementById('r-fields').innerHTML = RECORD_FIELDS[section].map(([k, label, opts]) => opts
+    ? `<select id="r-f-${k}" data-key="${k}" class="r-field"><option value="">${esc(label)}</option>${opts.map(o => `<option value="${esc(o)}">${esc(o)}</option>`).join('')}</select>`
+    : `<input id="r-f-${k}" data-key="${k}" class="r-field" placeholder="${esc(label)}" />`).join('');
+}
+
+function toggleRecordModal(show){
+  document.getElementById('record-modal').classList.toggle('show', show);
+  if(show){ renderRecordFields(); }
+}
+
+async function refreshActive(){
+  const d = await (await fetch('/api/entities')).json();
+  const fresh = (d.local || []).find(x => x.entity_id === activeEntity?.entity_id);
+  if(fresh){ activeEntity = fresh; renderDossierTab(); }
+}
+
+async function submitRecord(){
+  if(!activeEntity || activeEntity.dataset !== 'LOCAL CASE RECORD') return toast('Select a local subject first', true);
+  const payload = { section: document.getElementById('r-section').value,
+                    source: document.getElementById('r-source').value.trim(),
+                    note: document.getElementById('r-note').value.trim() };
+  document.querySelectorAll('#r-fields .r-field').forEach(el => { payload[el.dataset.key] = el.value.trim(); });
+  const r = await fetch(`/api/entities/${encodeURIComponent(activeEntity.entity_id)}/records`, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+  const d = await r.json();
+  if(!r.ok || !d.ok) return toast(`Not saved: ${d.error || r.status}`, true);
+  toggleRecordModal(false);
+  document.getElementById('r-source').value = ''; document.getElementById('r-note').value = '';
+  await refreshActive();
+  toast('Record saved (investigator-entered, not verified)');
+}
+
+async function deleteRecord(recordId){
+  const r = await fetch(`/api/entities/${encodeURIComponent(activeEntity.entity_id)}/records/${encodeURIComponent(recordId)}`, {method:'DELETE'});
+  const d = await r.json();
+  if(!d.ok) return toast(d.error || 'Remove failed', true);
+  await refreshActive();
+  toast('Record removed');
+}
+
 function wipeSession(){
   recentQueries = [];
   activeEntity = null;
@@ -779,7 +906,7 @@ function wipeSession(){
   toast('Session search history, active filters, and probe state wiped.');
 }
 
-// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-5 switch dossier tabs
+// Power-user keyboard ergonomics: / or Ctrl+K focus, Esc clear, 1-6 switch dossier tabs
 window.addEventListener('keydown', e => {
   const tag = (document.activeElement?.tagName || '').toLowerCase();
   const typing = tag === 'input' || tag === 'textarea';
@@ -797,12 +924,13 @@ window.addEventListener('keydown', e => {
   if(e.key === 'Escape'){
     if(document.getElementById('add-modal').classList.contains('show')){ toggleAddModal(false); return; }
     if(document.getElementById('optout-modal').classList.contains('show')){ toggleOptOut(false); return; }
+    if(document.getElementById('record-modal').classList.contains('show')){ toggleRecordModal(false); return; }
     document.getElementById('q-input').value = '';
     onQueryInput();
     if(activeEntity) closeDossier();
     return;
   }
-  if(!typing && activeEntity && ['1','2','3','4','5'].includes(e.key)){
+  if(!typing && activeEntity && ['1','2','3','4','5','6'].includes(e.key)){
     setDossierTab(Number(e.key));
   }
 });
